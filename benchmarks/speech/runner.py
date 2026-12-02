@@ -175,8 +175,14 @@ def load_manifest(manifest_path: pathlib.Path) -> dict[str, Any]:
     gate = policy.get("adoption_gate")
     if not isinstance(gate, dict):
         raise SpeechBenchmarkError("manifest_invalid_schema", "Manifest must define 'scoring_policy.adoption_gate'.")
-    _require_str(gate.get("required_split"), "adoption_gate.required_split")
+    required_split = _require_str(gate.get("required_split"), "adoption_gate.required_split")
+    if required_split != "held_out":
+        raise SpeechBenchmarkError(
+            "manifest_invalid_schema",
+            f"adoption_gate.required_split must be 'held_out', got {required_split!r}.",
+        )
     _require_bool(gate.get("require_full_coverage"), "adoption_gate.require_full_coverage")
+    _require_bool(gate.get("require_asr_language_verified"), "adoption_gate.require_asr_language_verified")
     _require_rate(gate.get("min_asr_word_match_rate"), "adoption_gate.min_asr_word_match_rate")
     _require_rate(gate.get("min_stress_accuracy"), "adoption_gate.min_stress_accuracy")
     _require_rate(gate.get("min_homograph_accuracy"), "adoption_gate.min_homograph_accuracy")
@@ -306,12 +312,16 @@ def load_benchmark_splits(
         )
     manifest = load_manifest(manifest_path)
     try:
+        manifest_sha = sha256_file(manifest_path)
+    except OSError as exc:
+        raise SpeechBenchmarkError("manifest_read_error", f"Failed to hash manifest: {exc}") from exc
+    try:
         manifest_dir = manifest_path.resolve().parent
     except (OSError, RuntimeError) as exc:
         raise SpeechBenchmarkError("manifest_path_unresolvable", f"Manifest path could not be resolved: {exc}") from exc
 
     all_items_by_split: dict[str, list[dict[str, Any]]] = {}
-    verified_shas: dict[str, str] = {}
+    verified_shas: dict[str, str] = {"manifest": manifest_sha}
     all_item_ids: set[str] = set()
 
     for split_name in ("dev", "held_out"):
@@ -497,6 +507,7 @@ def score_asr(
             "normalized_transcript": None,
             "expected_normalized": normalize_ukrainian_text(item["text"]),
             "language": None,
+            "language_verified": False,
         }
 
     if isinstance(record, str):
@@ -511,6 +522,7 @@ def score_asr(
             "normalized_transcript": None,
             "expected_normalized": normalize_ukrainian_text(item["text"]),
             "language": None,
+            "language_verified": False,
         }
 
     if "_error" in record_obj:
@@ -521,6 +533,7 @@ def score_asr(
             "normalized_transcript": None,
             "expected_normalized": normalize_ukrainian_text(item["text"]),
             "language": None,
+            "language_verified": False,
         }
 
     raw_status = record_obj.get("status")
@@ -533,6 +546,7 @@ def score_asr(
             "normalized_transcript": None,
             "expected_normalized": normalize_ukrainian_text(item["text"]),
             "language": record_obj.get("language"),
+            "language_verified": False,
         }
 
     raw_lang = record_obj.get("language")
@@ -546,8 +560,10 @@ def score_asr(
             "normalized_transcript": None,
             "expected_normalized": normalize_ukrainian_text(item["text"]),
             "language": raw_lang,
+            "language_verified": False,
         }
 
+    language_verified = raw_lang is not None
     transcript = record_obj.get("transcript")
     expected_norm = normalize_ukrainian_text(item["text"])
     if not isinstance(transcript, str) or not transcript.strip():
@@ -558,6 +574,7 @@ def score_asr(
             "normalized_transcript": "",
             "expected_normalized": expected_norm,
             "language": raw_lang,
+            "language_verified": language_verified,
         }
 
     if contains_russian_letters(transcript):
@@ -568,6 +585,7 @@ def score_asr(
             "normalized_transcript": normalize_ukrainian_text(transcript),
             "expected_normalized": expected_norm,
             "language": raw_lang,
+            "language_verified": False,
         }
 
     observed_norm = normalize_ukrainian_text(transcript)
@@ -579,6 +597,7 @@ def score_asr(
             "normalized_transcript": observed_norm,
             "expected_normalized": expected_norm,
             "language": raw_lang,
+            "language_verified": language_verified,
         }
 
     return {
@@ -588,6 +607,7 @@ def score_asr(
         "normalized_transcript": observed_norm,
         "expected_normalized": expected_norm,
         "language": raw_lang,
+        "language_verified": language_verified,
     }
 
 
@@ -856,6 +876,7 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
                 "normalized_transcript": None,
                 "expected_normalized": normalize_ukrainian_text(item["text"]),
                 "language": None,
+                "language_verified": False,
             }
             stress_result = {
                 "passed": False,
@@ -916,6 +937,7 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
     clips_ok_count = sum(1 for r in item_reports if r["clip"]["ok"])
     asr_scored_count = sum(1 for r in item_reports if r["clip"]["ok"] and r["asr"]["reason"] != "asr_missing")
     asr_pass_count = sum(1 for r in item_reports if r["asr"]["passed"])
+    asr_lang_verified_count = sum(1 for r in item_reports if r["asr"].get("language_verified") is True)
     stress_scored_count = sum(
         1 for r in item_reports if r["clip"]["ok"] and r["stress"]["reason"] != "stress_missing"
     )
@@ -954,6 +976,8 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
             gate_reasons.append(f"incomplete_asr_coverage:{asr_scored_count}/{total}")
         if stress_scored_count != total:
             gate_reasons.append(f"incomplete_stress_coverage:{stress_scored_count}/{total}")
+    if gate_policy["require_asr_language_verified"] and asr_lang_verified_count != total:
+        gate_reasons.append(f"asr_language_unverified:{asr_lang_verified_count}/{total}")
     if asr_rate < gate_policy["min_asr_word_match_rate"]:
         gate_reasons.append(
             f"asr_rate_below_threshold:{asr_rate:.4f}<{gate_policy['min_asr_word_match_rate']:.4f}"
@@ -988,6 +1012,7 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
                 f"<{gate_policy['min_native_stress_rate']:.4f}"
             )
 
+    split_shas = {k: v for k, v in verified_shas.items() if k != "manifest"}
     return {
         "schema": REPORT_SCHEMA,
         "benchmark_id": manifest["benchmark_id"],
@@ -996,7 +1021,8 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
         "recorded_at": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "candidate_voice": config.model_id,
         "split": config.split,
-        "split_sha256": verified_shas,
+        "manifest_sha256": verified_shas["manifest"],
+        "split_sha256": split_shas,
         "denominator": total,
         "scored_items": both_scored_count,
         "extra_clips": extra_clips,
@@ -1004,6 +1030,7 @@ def evaluate_benchmark(config: RunConfig) -> dict[str, Any]:
             "clips_ok": clips_ok_count,
             "asr_scored": asr_scored_count,
             "asr_passed": asr_pass_count,
+            "asr_language_verified": asr_lang_verified_count,
             "asr_word_match_rate": round(asr_rate, 6),
             "stress_scored": stress_scored_count,
             "stress_passed": stress_pass_count,

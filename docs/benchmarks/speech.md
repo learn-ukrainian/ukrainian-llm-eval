@@ -17,7 +17,7 @@ All v1 artifacts live under `benchmarks/speech/`:
 | `benchmarks/speech/v1/held_out.json` | Held-out evaluation split: **20 items** (13 single words, 2 homograph pairs = 4 items, 3 short phrases). |
 | `benchmarks/speech/runner.py` | Self-contained standard-library scoring runner. |
 | `benchmarks/speech/baseline_report.json` | Baseline status record (no open-voice audio clips exist in this repository as of 2026-12-02). |
-| `benchmarks/speech/test_runner.py` | Runner and dataset integrity tests. |
+| `tests/test_speech_benchmark.py` | Runner and dataset integrity tests (collected by CI). |
 
 **Held-out custody rule:** `held_out.json` is never shown to a model under test during prompt iteration, voice-cloning reference selection, pronunciation lexicon tuning, or fine-tuning. Use `--split dev` during development; voice adoption requires a blind run on `--split held_out`.
 
@@ -35,6 +35,7 @@ Every item in the evaluated split is scored across three independent checks. All
   - the declared ASR language (when present) is Ukrainian (`uk` / `uk-UA`),
   - the transcript contains no Russian-only letters (`ы`, `э`, `ё`, `ъ`), and
   - the normalized transcript exactly equals the item's normalized target text.
+- The `held_out` voice adoption gate additionally requires explicit `uk` ASR language verification (`require_asr_language_verified: true`) on every item, and the report records `manifest_sha256` alongside `split_sha256`.
 
 ### 2. Lexical stress judgment protocol (`stress`)
 
@@ -67,7 +68,8 @@ Standard Ukrainian ASR outputs unstressed text and cannot detect misplaced stres
 
 A voice passes the adoption gate only when evaluated on `--split held_out` with:
 
-- **100% coverage** of all 20 held-out items (clips, ASR, and stress judgments — zero missing or unscored items),
+- **100% coverage** of all 20 held-out items (clips, ASR with verified `uk` language field, and stress judgments — zero missing or unscored items),
+- **Locked held-out gate:** `load_manifest` rejects any manifest whose `adoption_gate.required_split` is not `"held_out"`, and every report records `manifest_sha256` and `split_sha256`,
 - **ASR word match rate >= 95%** (at least 19/20),
 - **Lexical stress accuracy >= 95%** (at least 19/20),
 - **Homograph pair accuracy == 100%** (4/4 on `held_out`: `за́мок`, `замо́к`, `вида́ння`, `видання́`),
@@ -117,7 +119,7 @@ All 40 items (38 distinct Ukrainian word forms) were verified on **2026-12-02** 
 | `w09_vypadok` | `dev` | word | ви́падок | `[1]` | ULIF `випадок#1` (id 36720) | СУМ-20 mirror (`slovnyk.me/dict/newsum/випадок`) |
 | `w10_zavdannia` | `dev` | word | завда́ння | `[4]` | ULIF `завдання#1` (id 72347) | ВТС (`slovnyk.me/dict/vts/завдання`) |
 | `w11_dochka` | `dev` | word | дочка́ | `[4]` | ULIF `дочка#1` (id 65112) | ВТС (`slovnyk.me/dict/vts/дочка`) |
-| `w12_razom` | `dev` | word | ра́зом | `[1]` | ULIF DictUA `разом#1` (reg `7625:16`) + `verify_stress` override | СУМ-20 mirror (`slovnyk.me/dict/newsum/разом`) |
+| `w12_razom` | `dev` | word | ра́зом | `[1]` | ULIF DictUA `разом#1` (id 12, reg `7625:16`) + `verify_stress` override | СУМ-20 mirror (`slovnyk.me/dict/newsum/разом`) |
 | `w13_novyi` | `dev` | word | нови́й | `[3]` | ULIF `новий#2` (id 138231) | СУМ-20 mirror (`slovnyk.me/dict/newsum/новий`) |
 | `h01a_doroha_road` | `dev` | homograph | доро́га (road) | `[3]` | ULIF `дорога#1` (id 64389) | ВТС (`slovnyk.me/dict/vts/дорога`) |
 | `h01b_doroha_expensive` | `dev` | homograph | дорога́ (expensive, f.) | `[5]` | ULIF `дорогий#1` (id 64400) | ВТС (`slovnyk.me/dict/vts/дорогий`) |

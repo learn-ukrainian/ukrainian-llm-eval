@@ -8,7 +8,7 @@
   "splits": {
     "dev": {
       "path": "dev.json",
-      "sha256": "40de905c933b6b57b3b9f878a7f4257c8f17ab59ac27c44034e11ac4bd9a4ffd",
+      "sha256": "1c13bdf4d12e617d7cb14b9c4cc46df8de832245936bea69ad6a3dfcf2b0a37f",
       "items": 20,
       "counts_by_kind": {
         "word": 13,
@@ -75,6 +75,7 @@
     "adoption_gate": {
       "required_split": "held_out",
       "require_full_coverage": true,
+      "require_asr_language_verified": true,
       "min_asr_word_match_rate": 0.95,
       "min_stress_accuracy": 0.95,
       "min_homograph_accuracy": 1.0,

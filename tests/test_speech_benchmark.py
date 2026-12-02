@@ -6,6 +6,7 @@ Primary CTO-approved defect class:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
 import sys
@@ -13,12 +14,21 @@ from typing import Any
 
 import pytest
 
-SPEECH_DIR = pathlib.Path(__file__).resolve().parent
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+SPEECH_DIR = REPO_ROOT / "benchmarks" / "speech"
 MANIFEST_PATH = SPEECH_DIR / "v1" / "manifest.json"
-if str(SPEECH_DIR) not in sys.path:
-    sys.path.insert(0, str(SPEECH_DIR))
 
-import runner
+
+def _load_speech_runner() -> Any:
+    spec = importlib.util.spec_from_file_location("speech_benchmark_runner", SPEECH_DIR / "runner.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+runner = _load_speech_runner()
 
 
 def _make_passing_inputs(
@@ -481,3 +491,38 @@ def test_symlink_loop_and_malformed_manifest_types_fail_closed(tmp_path: pathlib
     with pytest.raises(runner.SpeechBenchmarkError) as exc_info:
         runner.load_manifest(bad_manifest)
     assert exc_info.value.code == "manifest_invalid_schema"
+
+
+def test_custom_manifest_weakening_required_split_and_unverified_asr_language_fail_closed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Defect class: custom manifest sets required_split='dev' or omits ASR language on held_out adoption gate."""
+    bad_gate_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    bad_gate_manifest["scoring_policy"]["adoption_gate"]["required_split"] = "dev"
+    bad_manifest_path = tmp_path / "weak_manifest.json"
+    bad_manifest_path.write_text(json.dumps(bad_gate_manifest, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(runner.SpeechBenchmarkError) as exc_info:
+        runner.load_manifest(bad_manifest_path)
+    assert exc_info.value.code == "manifest_invalid_schema"
+
+    clips_dir, asr_path, stress_path, native_path, _ = _make_passing_inputs(tmp_path, split="held_out")
+    asr_data = json.loads(asr_path.read_text(encoding="utf-8"))
+    del asr_data["transcripts"]["w14_ukrzaliznytsia"]["language"]
+    asr_path.write_text(json.dumps(asr_data, ensure_ascii=False), encoding="utf-8")
+
+    report = runner.evaluate_benchmark(
+        runner.RunConfig(
+            manifest_path=MANIFEST_PATH,
+            split="held_out",
+            clips_dir=clips_dir,
+            model_id="unverified-lang-voice",
+            asr_transcripts_path=asr_path,
+            stress_judgments_path=stress_path,
+            native_reviews_path=native_path,
+        )
+    )
+    assert report["manifest_sha256"] == runner.sha256_file(MANIFEST_PATH)
+    assert report["summary"]["asr_language_verified"] == 19
+    assert report["adoption_gate"]["passed"] is False
+    assert "asr_language_unverified:19/20" in report["adoption_gate"]["reasons"]

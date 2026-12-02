@@ -493,9 +493,11 @@
           "stress_source": {
             "authority": "ULIF DictUA (homonym_checked=1) + verify_stress override",
             "entry_key": "разом#1",
-            "entry_id": null,
+            "entry_id": 12,
             "register_position": "7625:16",
-            "source_entry_fingerprint": "f52c1c0a31c09e63fef037ac53b4c4319b25ec369c416603a9bd40792ecc25fc",
+            "source_page_sha256": "29166aefd44348c32c00797a42fee0eb979baff96451b1768f70199ac872b954",
+            "content_sha256": "f52c1c0a31c09e63fef037ac53b4c4319b25ec369c416603a9bd40792ecc25fc",
+            "source_entry_fingerprint": null,
             "verified_date": "2026-12-02"
           }
         }
