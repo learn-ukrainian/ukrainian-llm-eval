@@ -442,3 +442,42 @@ def test_unknown_item_id_in_annotations_fails_closed(tmp_path: pathlib.Path) -> 
             )
         )
     assert exc_info.value.code == "unknown_item_id"
+
+
+def test_symlink_loop_and_malformed_manifest_types_fail_closed(tmp_path: pathlib.Path) -> None:
+    """Defect class: symlink loop (OSError on Python 3.13+/RuntimeError on 3.12) or malformed JSON crashes runner."""
+    clips_dir, asr_path, stress_path, _, _ = _make_passing_inputs(tmp_path, split="held_out")
+    loop_clip = clips_dir / "w14_ukrzaliznytsia.wav"
+    loop_clip.unlink()
+    loop_clip.symlink_to(loop_clip)
+
+    report = runner.evaluate_benchmark(
+        runner.RunConfig(
+            manifest_path=MANIFEST_PATH,
+            split="held_out",
+            clips_dir=clips_dir,
+            model_id="fake-voice",
+            asr_transcripts_path=asr_path,
+            stress_judgments_path=stress_path,
+        )
+    )
+    by_id = {item["id"]: item for item in report["items"]}
+    assert by_id["w14_ukrzaliznytsia"]["clip"]["ok"] is False
+    assert by_id["w14_ukrzaliznytsia"]["clip"]["reason"] in ("clip_unresolvable", "clip_not_regular_file")
+    assert by_id["w14_ukrzaliznytsia"]["passed"] is False
+
+    bad_manifest = tmp_path / "bad_manifest.json"
+    bad_manifest.write_text(
+        json.dumps(
+            {
+                "schema": runner.MANIFEST_SCHEMA,
+                "benchmark_id": "uk-speech-stress",
+                "version": "1.0.0",
+                "splits": {"dev": "not-a-dict", "held_out": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(runner.SpeechBenchmarkError) as exc_info:
+        runner.load_manifest(bad_manifest)
+    assert exc_info.value.code == "manifest_invalid_schema"

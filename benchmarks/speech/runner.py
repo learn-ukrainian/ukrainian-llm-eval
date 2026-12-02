@@ -141,10 +141,19 @@ def load_manifest(manifest_path: pathlib.Path) -> dict[str, Any]:
 
     if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA:
         raise SpeechBenchmarkError("manifest_invalid_schema", f"Expected manifest schema {MANIFEST_SCHEMA!r}.")
+    _require_str(manifest.get("benchmark_id"), "benchmark_id")
+    _require_str(manifest.get("version"), "version")
 
     splits = manifest.get("splits")
-    if not isinstance(splits, dict) or "dev" not in splits or "held_out" not in splits:
-        raise SpeechBenchmarkError("manifest_invalid_schema", "Manifest must define 'dev' and 'held_out' splits.")
+    if (
+        not isinstance(splits, dict)
+        or not isinstance(splits.get("dev"), dict)
+        or not isinstance(splits.get("held_out"), dict)
+    ):
+        raise SpeechBenchmarkError(
+            "manifest_invalid_schema",
+            "Manifest must define 'dev' and 'held_out' split objects.",
+        )
 
     policy = manifest.get("scoring_policy")
     if not isinstance(policy, dict):
@@ -190,9 +199,16 @@ def _load_single_split(
 ) -> tuple[list[dict[str, Any]], str]:
     rel_path = _require_str(split_meta.get("path"), f"splits.{split_name}.path")
     expected_sha = _require_str(split_meta.get("sha256"), f"splits.{split_name}.sha256")
-    split_path = (manifest_dir / rel_path).resolve()
     try:
-        split_path.relative_to(manifest_dir.resolve())
+        resolved_manifest_dir = manifest_dir.resolve()
+        split_path = (resolved_manifest_dir / rel_path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise SpeechBenchmarkError(
+            "split_path_unresolvable",
+            f"Split {split_name!r} path could not be resolved: {exc}",
+        ) from exc
+    try:
+        split_path.relative_to(resolved_manifest_dir)
     except ValueError as exc:
         raise SpeechBenchmarkError(
             "split_path_outside_manifest_dir",
@@ -202,7 +218,10 @@ def _load_single_split(
     if not split_path.is_file():
         raise SpeechBenchmarkError("split_not_found", f"Split file not found: {split_path}")
 
-    actual_sha = sha256_file(split_path)
+    try:
+        actual_sha = sha256_file(split_path)
+    except OSError as exc:
+        raise SpeechBenchmarkError("split_read_error", f"Failed to read split {split_name!r}: {exc}") from exc
     if actual_sha != expected_sha:
         raise SpeechBenchmarkError(
             "split_sha256_mismatch",
@@ -239,10 +258,18 @@ def _validate_item(item: Any, expected_split: str) -> None:
     item_id = _require_str(item.get("id"), "item.id")
     if item.get("split") != expected_split:
         raise SpeechBenchmarkError("invalid_item", f"Item {item_id!r} split mismatch.")
+    if item.get("kind") not in ("word", "homograph", "phrase"):
+        raise SpeechBenchmarkError("invalid_item", f"Item {item_id!r} has unsupported kind {item.get('kind')!r}.")
     text = _require_str(item.get("text"), f"{item_id}.text")
+    _require_str(item.get("stressed_text"), f"{item_id}.stressed_text")
+    pair_id = item.get("homograph_pair_id")
+    if pair_id is not None and (not isinstance(pair_id, str) or not pair_id.strip()):
+        raise SpeechBenchmarkError("invalid_item", f"Item {item_id!r} homograph_pair_id must be string or null.")
     words = item.get("words")
     if not isinstance(words, list) or not words:
         raise SpeechBenchmarkError("invalid_item", f"Item {item_id!r} must define a non-empty 'words' list.")
+    if not all(isinstance(w, dict) for w in words):
+        raise SpeechBenchmarkError("invalid_item", f"Item {item_id!r} words entries must all be JSON objects.")
     expected_tokens = normalize_ukrainian_text(text).split()
     actual_tokens = [normalize_ukrainian_text(_require_str(w.get("word"), f"{item_id}.words[].word")) for w in words]
     if expected_tokens != actual_tokens:
@@ -278,7 +305,10 @@ def load_benchmark_splits(
             f"Unsupported split {requested_split!r}; expected 'dev', 'held_out', or 'all'.",
         )
     manifest = load_manifest(manifest_path)
-    manifest_dir = manifest_path.resolve().parent
+    try:
+        manifest_dir = manifest_path.resolve().parent
+    except (OSError, RuntimeError) as exc:
+        raise SpeechBenchmarkError("manifest_path_unresolvable", f"Manifest path could not be resolved: {exc}") from exc
 
     all_items_by_split: dict[str, list[dict[str, Any]]] = {}
     verified_shas: dict[str, str] = {}
@@ -335,8 +365,11 @@ def _validate_clip_entry(clips_dir: pathlib.Path, paths: list[pathlib.Path]) -> 
         return False, "clip_ambiguous", {"paths": names, "bytes": 0, "sha256": None}
 
     clip = paths[0]
-    resolved_dir = clips_dir.resolve()
-    resolved_clip = clip.resolve()
+    try:
+        resolved_dir = clips_dir.resolve()
+        resolved_clip = clip.resolve()
+    except (OSError, RuntimeError):
+        return False, "clip_unresolvable", {"path": clip.name, "bytes": 0, "sha256": None}
     try:
         resolved_clip.relative_to(resolved_dir)
     except ValueError:
@@ -345,11 +378,15 @@ def _validate_clip_entry(clips_dir: pathlib.Path, paths: list[pathlib.Path]) -> 
     if not resolved_clip.is_file():
         return False, "clip_not_regular_file", {"path": clip.name, "bytes": 0, "sha256": None}
 
-    size = resolved_clip.stat().st_size
-    if size <= 0:
-        return False, "clip_empty", {"path": clip.name, "bytes": 0, "sha256": None}
+    try:
+        size = resolved_clip.stat().st_size
+        if size <= 0:
+            return False, "clip_empty", {"path": clip.name, "bytes": 0, "sha256": None}
+        digest = sha256_file(resolved_clip)
+    except OSError:
+        return False, "clip_read_error", {"path": clip.name, "bytes": 0, "sha256": None}
 
-    return True, None, {"path": clip.name, "bytes": size, "sha256": sha256_file(resolved_clip)}
+    return True, None, {"path": clip.name, "bytes": size, "sha256": digest}
 
 
 def load_json_mapping(
@@ -389,11 +426,17 @@ def run_asr_command(
     timeout_seconds: int,
 ) -> dict[str, Any]:
     """Invoke an external ASR command for a single clip without shell=True."""
-    tokens = shlex.split(command_template)
+    try:
+        tokens = shlex.split(command_template)
+    except ValueError as exc:
+        raise SpeechBenchmarkError("invalid_asr_command", f"Failed to parse ASR command template: {exc}") from exc
     if not tokens:
         raise SpeechBenchmarkError("invalid_asr_command", "ASR command template is empty.")
 
-    clip_str = str(clip_path.resolve())
+    try:
+        clip_str = str(clip_path.resolve())
+    except (OSError, RuntimeError):
+        return {"_error": "asr_clip_unresolvable", "transcript": None, "language": None}
     if any("{clip}" in token for token in tokens):
         argv = [token.replace("{clip}", clip_str) for token in tokens]
     else:
