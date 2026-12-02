@@ -1,0 +1,889 @@
+{
+  "schema": "ukrainian-llm-eval.speech-benchmark-split.v1",
+  "benchmark_id": "uk-speech-stress",
+  "version": "1.0.0",
+  "split": "held_out",
+  "description": "Held-out evaluation split of the Ukrainian speech and stress benchmark (20 items: 13 single words, 2 homograph pairs, 3 short phrases). Never expose these items to a speech model during prompt tuning, fine-tuning, or lexicon fitting.",
+  "items": [
+    {
+      "id": "w14_ukrzaliznytsia",
+      "split": "held_out",
+      "kind": "word",
+      "text": "Укрзалізниця",
+      "stressed_text": "Укрзалізни́ця",
+      "accepted_stressed_forms": [
+        "Укрзалізни́ця"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Власна назва (іменник жіночого роду; без тлумачної статті в СУМ-20 та ВТС).",
+      "sense_source": {
+        "dictionary": "«Словники України» (УМІФ НАН України; ULIF DictUA)",
+        "role": "ulif_proper_noun",
+        "url": "https://lcorp.ulif.org.ua/dictua",
+        "record": "entry_key:укрзалізниця#1;register_position:9425:7;sha256:99e8449563887748d04980f106135cdae3125f4cc4c2783c5b36cb4f446f94a6"
+      },
+      "words": [
+        {
+          "word": "Укрзалізниця",
+          "lemma": "Укрзалізниця",
+          "pos": "propn",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "Укрзалізни́ця"
+          ],
+          "accepted_vowel_indices": [
+            9
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "укрзалізниця#1",
+            "entry_id": 242049,
+            "source_entry_fingerprint": "7f495d43e1800d757b94e81354afb8cad3719142b8b80e658c6b92b13d877f1d",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w15_chornoslyv",
+      "split": "held_out",
+      "kind": "word",
+      "text": "чорнослив",
+      "stressed_text": "чорно́слив",
+      "accepted_stressed_forms": [
+        "чорно́слив"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Сушені плоди особливого сорту слив (переважно угорок).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%87%D0%BE%D1%80%D0%BD%D0%BE%D1%81%D0%BB%D0%B8%D0%B2",
+        "record": "sha256:e9be75b04807f743c1aa79bbc5a7ab3abae4ecbf5bc8e320233d91c8abe55685"
+      },
+      "words": [
+        {
+          "word": "чорнослив",
+          "lemma": "чорнослив",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "чорно́слив"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "чорнослив#1",
+            "entry_id": 259299,
+            "source_entry_fingerprint": "20c6c93698fc49e94deedf89a4c8a32553d220d24cf5b38dbe6c121e9a9cb9cc",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w16_fartukh",
+      "split": "held_out",
+      "kind": "word",
+      "text": "фартух",
+      "stressed_text": "фарту́х",
+      "accepted_stressed_forms": [
+        "фарту́х"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Предмет одягу, який одягають спереду, щоб запобігти забрудненню одягу.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%84%D0%B0%D1%80%D1%82%D1%83%D1%85",
+        "record": "sha256:3f79632dd58244126cb876fbfad929f8e2e63e4cdcb539f512ece407d2ee821a"
+      },
+      "words": [
+        {
+          "word": "фартух",
+          "lemma": "фартух",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "фарту́х"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "фартух#1",
+            "entry_id": 246684,
+            "source_entry_fingerprint": "48421a60fc154aac4320fa548eee916adc27526f6af077f5319c546fdd929568",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w17_odynadtsiat",
+      "split": "held_out",
+      "kind": "word",
+      "text": "одинадцять",
+      "stressed_text": "одина́дцять",
+      "accepted_stressed_forms": [
+        "одина́дцять"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Назва числа 11 і його цифрового позначення; кількість із 11 одиниць.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BE%D0%B4%D0%B8%D0%BD%D0%B0%D0%B4%D1%86%D1%8F%D1%82%D1%8C",
+        "record": "sha256:4775dd41015a91cd6a2a29769bd8001ab32ca339e870d559d537f4305f1df6ee"
+      },
+      "words": [
+        {
+          "word": "одинадцять",
+          "lemma": "одинадцять",
+          "pos": "numr",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "одина́дцять"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "одинадцять#1",
+            "entry_id": 144458,
+            "source_entry_fingerprint": "d946bb293057994a9b8dfbaf4eb5e5c1e45d76126ccec615a75fc57821f8a67d",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w18_cherhovyi",
+      "split": "held_out",
+      "kind": "word",
+      "text": "черговий",
+      "stressed_text": "чергови́й",
+      "accepted_stressed_forms": [
+        "чергови́й"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Який іде за попереднім у певній послідовності; який виконує обов'язки в порядку черговості.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%87%D0%B5%D1%80%D0%B3%D0%BE%D0%B2%D0%B8%D0%B9",
+        "record": "sha256:eeecd91d9b0cd73d9a614689e281239755944ddb13b273dd0fd5aa2d401e5acb"
+      },
+      "words": [
+        {
+          "word": "черговий",
+          "lemma": "черговий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "чергови́й"
+          ],
+          "accepted_vowel_indices": [
+            6
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "черговий#1",
+            "entry_id": 257509,
+            "source_entry_fingerprint": "2b8c91e409010e08878780761aaf7a6b3ab58437694f31bb03765f97d5c7d26a",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w19_oznaka",
+      "split": "held_out",
+      "kind": "word",
+      "text": "ознака",
+      "stressed_text": "озна́ка",
+      "accepted_stressed_forms": [
+        "озна́ка"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Риса, властивість, особливість кого-, чого-небудь; те, що вказує на що-небудь.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BE%D0%B7%D0%BD%D0%B0%D0%BA%D0%B0",
+        "record": "sha256:4af6f90b71e8192d79605b601f465d33656bdd42e84cd6fcd564480310f14d7a"
+      },
+      "words": [
+        {
+          "word": "ознака",
+          "lemma": "ознака",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "озна́ка"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "ознака#1",
+            "entry_id": 146362,
+            "source_entry_fingerprint": "d0e43606738e2572b00d32a6d030cfb28cd6acdcf424057f1e9d34f71acb0dc1",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w20_olen",
+      "split": "held_out",
+      "kind": "word",
+      "text": "олень",
+      "stressed_text": "о́лень",
+      "accepted_stressed_forms": [
+        "о́лень"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Велика жуйна тварина родини оленевих з гілчастими рогами і коротким хвостом.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BE%D0%BB%D0%B5%D0%BD%D1%8C",
+        "record": "sha256:50b091120562c3f7d55cc0445ca5d4f7421e28734f18cb99d3c5d2e9eec77dc4"
+      },
+      "words": [
+        {
+          "word": "олень",
+          "lemma": "олень",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "о́лень"
+          ],
+          "accepted_vowel_indices": [
+            0
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "олень#2",
+            "entry_id": 147230,
+            "source_entry_fingerprint": "a8f53929bbd58a26ee8b7d53dbe2c7569dcfcff2936d9b96b08b1de273ee10c9",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w21_santymetr",
+      "split": "held_out",
+      "kind": "word",
+      "text": "сантиметр",
+      "stressed_text": "сантиме́тр",
+      "accepted_stressed_forms": [
+        "сантиме́тр"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Одиниця виміру довжини, що дорівнює одній сотій метра.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%81%D0%B0%D0%BD%D1%82%D0%B8%D0%BC%D0%B5%D1%82%D1%80",
+        "record": "sha256:9f7701a51fffd7d2c07547e76519f55e0f834e900d7ffa6d18da2989c7c7554a"
+      },
+      "words": [
+        {
+          "word": "сантиметр",
+          "lemma": "сантиметр",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "сантиме́тр"
+          ],
+          "accepted_vowel_indices": [
+            6
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "сантиметр#1",
+            "entry_id": 211356,
+            "source_entry_fingerprint": "b67bd47a636b1f723436e788f37245270afc91e546977267c44a971d8fe7dd43",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w22_zapytannia",
+      "split": "held_out",
+      "kind": "word",
+      "text": "запитання",
+      "stressed_text": "запита́ння",
+      "accepted_stressed_forms": [
+        "запита́ння"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Звертання до кого-небудь з метою з'ясування чогось; питання.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B7%D0%B0%D0%BF%D0%B8%D1%82%D0%B0%D0%BD%D0%BD%D1%8F",
+        "record": "headword:запита́ння"
+      },
+      "words": [
+        {
+          "word": "запитання",
+          "lemma": "запитання",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "запита́ння"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "запитання#1",
+            "entry_id": 77696,
+            "source_entry_fingerprint": "73828d7fa380839911c1cb3b4b04fa8ca2e2719f30d05c427d168cb014f61d81",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w23_predmet",
+      "split": "held_out",
+      "kind": "word",
+      "text": "предмет",
+      "stressed_text": "предме́т",
+      "accepted_stressed_forms": [
+        "предме́т"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Конкретне матеріальне явище, річ; коло знань, що становить окрему дисципліну викладання.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BF%D1%80%D0%B5%D0%B4%D0%BC%D0%B5%D1%82",
+        "record": "sha256:87b770c9727b899315efd7d9a7f744a27dd77a471ccdeb64483925da8895cee7"
+      },
+      "words": [
+        {
+          "word": "предмет",
+          "lemma": "предмет",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "предме́т"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "предмет#1",
+            "entry_id": 184775,
+            "source_entry_fingerprint": "22b4ba89c0359f8008114c7292047e5652955deff38f68b97d73b28c1bd5f81e",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w24_vymova",
+      "split": "held_out",
+      "kind": "word",
+      "text": "вимова",
+      "stressed_text": "вимо́ва",
+      "accepted_stressed_forms": [
+        "вимо́ва"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Спосіб вимовляння слів, окремих звуків; особливості звукової системи мови.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%B2%D0%B8%D0%BC%D0%BE%D0%B2%D0%B0",
+        "record": "sha256:189ab71f60c2070c99e0e372e1de689b736e48f3dad4c82c041cc3e9cf6382d1"
+      },
+      "words": [
+        {
+          "word": "вимова",
+          "lemma": "вимова",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "вимо́ва"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "вимова#1",
+            "entry_id": 36368,
+            "source_entry_fingerprint": "575a631b4b2c55fd4ef656ceab958b3f9c63f92a79b5e264b37ce21639c62946",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w25_chytannia",
+      "split": "held_out",
+      "kind": "word",
+      "text": "читання",
+      "stressed_text": "чита́ння",
+      "accepted_stressed_forms": [
+        "чита́ння"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Дія за значенням чита́ти; уміння читати, сприймати надруковане.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%87%D0%B8%D1%82%D0%B0%D0%BD%D0%BD%D1%8F",
+        "record": "sha256:6e77fca04f073eebacc02692d3c3e1f13c07f7db59093b97552795eacf40565e"
+      },
+      "words": [
+        {
+          "word": "читання",
+          "lemma": "читання",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "чита́ння"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "читання#1",
+            "entry_id": 258653,
+            "source_entry_fingerprint": "bbe3ce1baacf2ed70cedda4fd4c722c175ed2139d704480966fb3b2a1d870beb",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w26_ukrainskyi",
+      "split": "held_out",
+      "kind": "word",
+      "text": "український",
+      "stressed_text": "украї́нський",
+      "accepted_stressed_forms": [
+        "украї́нський"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Прикметник до украї́нці і Україна.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%83%D0%BA%D1%80%D0%B0%D1%97%D0%BD%D1%81%D1%8C%D0%BA%D0%B8%D0%B9",
+        "record": "sha256:af4884613e663ca2f207cf9e27a879148d490dced37d4c2b596819ed2ecd8ca1"
+      },
+      "words": [
+        {
+          "word": "український",
+          "lemma": "український",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "украї́нський"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "український#2",
+            "entry_id": 242010,
+            "source_entry_fingerprint": "46c2180d4de0149d9c418be02997fff887bce2446380fef12e920b5f277f7783",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h03a_zamok_castle",
+      "split": "held_out",
+      "kind": "homograph",
+      "text": "замок",
+      "stressed_text": "за́мок",
+      "accepted_stressed_forms": [
+        "за́мок"
+      ],
+      "homograph_pair_id": "zamok",
+      "prompt_context_uk": "Укріплене житло феодала доби середньовіччя, будівля (за́мок).",
+      "sense_uk": "Укріплене житло феодала доби середньовіччя з оборонними будівлями; палац.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B7%D0%B0%D0%BC%D0%BE%D0%BA",
+        "record": "headword:за́мок (I)"
+      },
+      "words": [
+        {
+          "word": "замок",
+          "lemma": "замок",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "за́мок"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "замок#2",
+            "entry_id": 76792,
+            "source_entry_fingerprint": "e99b62cfa116c6e7d93b11a82374a8e21affa193201cf8ac5d8b9e43608e9314",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h03b_zamok_lock",
+      "split": "held_out",
+      "kind": "homograph",
+      "text": "замок",
+      "stressed_text": "замо́к",
+      "accepted_stressed_forms": [
+        "замо́к"
+      ],
+      "homograph_pair_id": "zamok",
+      "prompt_context_uk": "Пристрій для замикання дверей або застібка (замо́к).",
+      "sense_uk": "Пристрій для замикання дверей у приміщеннях, дверцят шафи, скринь тощо.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B7%D0%B0%D0%BC%D0%BE%D0%BA",
+        "record": "headword:замо́к (II)"
+      },
+      "words": [
+        {
+          "word": "замок",
+          "lemma": "замок",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "замо́к"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "замок#3",
+            "entry_id": 76793,
+            "source_entry_fingerprint": "f076a25bd1fe3350b060152907587f36f418bd50fa7bfb8769d9d12486921483",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h04a_vydannia_edition",
+      "split": "held_out",
+      "kind": "homograph",
+      "text": "видання",
+      "stressed_text": "вида́ння",
+      "accepted_stressed_forms": [
+        "вида́ння"
+      ],
+      "homograph_pair_id": "vydannia",
+      "prompt_context_uk": "Окремий друкований твір, збірка або тираж книги (вида́ння).",
+      "sense_uk": "Окремий друкований твір, збірка і т. ін., видані у світ; дія за знач. ви́дати (опублікувати).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%B2%D0%B8%D0%B4%D0%B0%D0%BD%D0%BD%D1%8F",
+        "record": "sha256:ac67864434949b45788876cbf6f54fc0a82a75d04b26f8bfebf1977c762e97be;headword:ВИДА́ННЯ"
+      },
+      "words": [
+        {
+          "word": "видання",
+          "lemma": "видання",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "вида́ння"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "видання#1",
+            "entry_id": 34968,
+            "source_entry_fingerprint": "8df584ae808b2c39c8f75f5393075c291a3c21e65944842d8c4c40efb383f3d7",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h04b_vydannia_marriage",
+      "split": "held_out",
+      "kind": "homograph",
+      "text": "видання",
+      "stressed_text": "видання́",
+      "accepted_stressed_forms": [
+        "видання́"
+      ],
+      "homograph_pair_id": "vydannia",
+      "prompt_context_uk": "Дія за знач. ви́дати заміж; пор. «на виданні́» (видання́).",
+      "sense_uk": "Дія за знач. ви́дати 2 (видання заміж; пор. «на виданні́»).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%B2%D0%B8%D0%B4%D0%B0%D0%BD%D0%BD%D1%8F",
+        "record": "sha256:ac67864434949b45788876cbf6f54fc0a82a75d04b26f8bfebf1977c762e97be;headword:ВИДАННЯ́"
+      },
+      "words": [
+        {
+          "word": "видання",
+          "lemma": "видання",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "видання́"
+          ],
+          "accepted_vowel_indices": [
+            6
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "видання#2",
+            "entry_id": 34969,
+            "source_entry_fingerprint": "92175465003754501ee95f92789ffd1a93629335e8aca9e4639311aa3a2b0840",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p04_ukrainska_mova",
+      "split": "held_out",
+      "kind": "phrase",
+      "text": "українська мова",
+      "stressed_text": "украї́нська мо́ва",
+      "accepted_stressed_forms": [
+        "украї́нська мо́ва"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Національна мова українців (прикметник украї́нська + іменник мо́ва).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (офіційне видання для «мо́ва»; slovnyk.me mirror для «украї́нський»)",
+        "role": "official",
+        "url": "https://sum20ua.com/?wordid=51912",
+        "record": "wordid:51912;sha256:21a48490610f806c59260d8f8d7efa4dd7fbe3d72e2b28ae224921b435223c05"
+      },
+      "words": [
+        {
+          "word": "українська",
+          "lemma": "український",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "украї́нська"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "український#2",
+            "entry_id": 242010,
+            "source_entry_fingerprint": "46c2180d4de0149d9c418be02997fff887bce2446380fef12e920b5f277f7783",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "мова",
+          "lemma": "мова",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "мо́ва"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "мова#1",
+            "entry_id": 45166,
+            "source_entry_fingerprint": "03bbd8d7c321ea5f4368f5a052c08a45634364b470c1fe865277dfbe4dac7b11",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p05_staryi_zamok",
+      "split": "held_out",
+      "kind": "phrase",
+      "text": "старий замок",
+      "stressed_text": "стари́й за́мок",
+      "accepted_stressed_forms": [
+        "стари́й за́мок"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Давня укріплена будівля, фортеця (контекстне розрізнення омографа за́мок).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror для «стари́й») + ВТС (для «за́мок»)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%81%D1%82%D0%B0%D1%80%D0%B8%D0%B9",
+        "record": "sha256:26ac2204b754f589a3910ff35ebe710c77fddfeef105f4fc2644995b4481762b;headword:за́мок (I)"
+      },
+      "words": [
+        {
+          "word": "старий",
+          "lemma": "старий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "стари́й"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "старий#1",
+            "entry_id": 225025,
+            "source_entry_fingerprint": "92117933de058d4f30fcf96651a62eda33562e681f71f04d7de2206920fd0dd9",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "замок",
+          "lemma": "замок",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "за́мок"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "замок#2",
+            "entry_id": 76792,
+            "source_entry_fingerprint": "e99b62cfa116c6e7d93b11a82374a8e21affa193201cf8ac5d8b9e43608e9314",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p06_smachna_palianytsia",
+      "split": "held_out",
+      "kind": "phrase",
+      "text": "смачна паляниця",
+      "stressed_text": "смачна́ паляни́ця",
+      "accepted_stressed_forms": [
+        "смачна́ паляни́ця"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Приємна на смак пшенична хлібина (прикметник смачна́ + іменник паляни́ця).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%81%D0%BC%D0%B0%D1%87%D0%BD%D0%B8%D0%B9",
+        "record": "sha256:d45e947e2347bf03143b47e5eed3b6ec54fd8d7c28a0b113f4945c05242b2393"
+      },
+      "words": [
+        {
+          "word": "смачна",
+          "lemma": "смачний",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "смачна́"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "смачний#1",
+            "entry_id": 219760,
+            "source_entry_fingerprint": "27a0b04c32865b51a82f93466388af2f4264b3e357d2249b175f01b366721c7e",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "паляниця",
+          "lemma": "паляниця",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "паляни́ця"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "паляниця#2",
+            "entry_id": 153070,
+            "source_entry_fingerprint": "2e302529a676c8fdda4756ac490a06e45b830d6adecc49523fe5356549723ef7",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    }
+  ]
+}
