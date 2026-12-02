@@ -91,6 +91,19 @@ A voice passes the adoption gate only when evaluated on `--split held_out` with:
 
 Reports are write-once by default; pass `--overwrite` only when intentionally regenerating a diagnostic file.
 
+## Results
+
+| Date | Candidate route | Result |
+| --- | --- | --- |
+| 2026-12-02 | Gemini 4 Live via the Antigravity CLI (`agy`) 1.5.22 | Route cannot produce saved audio; not scored. |
+
+Evidence (issue #113, probe 2026-12-02, `agy` 1.5.22):
+
+- `agy models` lists 20 text models (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-pro-orchestrator` variants, `claude-opus-5-5`, `claude-sonnet-5-5`); none is a Live or audio-output model.
+- `agy -p "Привіт" --model gemini-4-live` fails with: `model gemini-4-live is not recognized as a known model or custom model in settings`.
+- `agy -p "/voice live"` fails with: `/voice is not available in print mode (it dictates from the microphone or holds a voice conversation through the microphone and speakers)`.
+- Antigravity documentation, re-read 2026-12-02: [voice mode](https://antigravity.google/docs/voice-mode.md) says the CLI needs a microphone and a speaker, that voice mode "isn't available in print mode or in sessions with a remote agent", and that transcripts (text) are what is saved or shown; [CLI voice commands](https://antigravity.google/docs/cli/commands/voice.md) documents microphone dictation and `/voice live`. Neither page documents any export of the agent's spoken audio.
+
 ## Baseline status
 
 `benchmarks/speech/baseline_report.json` records `status: "no_clips_available"`. As of 2026-12-02, no open-voice audio clips exist in `learn-ukrainian/ukrainian-llm-eval` (the earlier manual review rejecting ZONOS3-Mini and OmniVoice did not commit raw clips to this repository). Per issue #109, no synthetic clips were generated and no score is fabricated; the first real baseline report will be generated on the first candidate voice run.
