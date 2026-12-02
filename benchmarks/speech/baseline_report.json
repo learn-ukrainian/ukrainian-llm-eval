@@ -1,0 +1,24 @@
+{
+  "schema": "ukrainian-llm-eval.speech-benchmark-report.v1",
+  "benchmark_id": "uk-speech-stress",
+  "benchmark_version": "1.0.0",
+  "status": "no_clips_available",
+  "recorded_at": "2026-12-02",
+  "candidate_voice": null,
+  "split": "held_out",
+  "denominator": 20,
+  "scored_items": 0,
+  "summary": {
+    "note": "No open-voice audio clips exist in learn-ukrainian/ukrainian-llm-eval as of 2026-12-02. Per issue #109 and task brief, no clips were generated and no model score is fabricated. The first real baseline report will be produced by running benchmarks/speech/runner.py on the clips folder of the next voice model test.",
+    "prior_context": "Prior manual listening review on 2026-12-02 rejected two open voices (ZONOS3-Mini, OmniVoice) for non-Ukrainian pronunciation; their raw clips are not stored in this repository.",
+    "next_run_command": ".venv/bin/python benchmarks/speech/runner.py --manifest benchmarks/speech/v1/manifest.json --split held_out --clips-dir <clips_dir> --model-id <voice_id> --asr-transcripts <asr.json> --stress-judgments <stress.json> --native-reviews <native.json> --output <report.json>"
+  },
+  "adoption_gate": {
+    "evaluated": false,
+    "passed": false,
+    "reasons": [
+      "no_clips_available"
+    ]
+  },
+  "items": []
+}

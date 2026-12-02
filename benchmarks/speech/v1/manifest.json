@@ -1,0 +1,87 @@
+{
+  "schema": "ukrainian-llm-eval.speech-benchmark-manifest.v1",
+  "benchmark_id": "uk-speech-stress",
+  "version": "1.0.0",
+  "created_at": "2026-12-02",
+  "language": "uk",
+  "scope": "Ukrainian speech pronunciation and lexical stress evaluation for lesson-audio and translation models",
+  "splits": {
+    "dev": {
+      "path": "dev.json",
+      "sha256": "40de905c933b6b57b3b9f878a7f4257c8f17ab59ac27c44034e11ac4bd9a4ffd",
+      "items": 20,
+      "counts_by_kind": {
+        "word": 13,
+        "homograph": 4,
+        "phrase": 3
+      },
+      "homograph_pairs": [
+        "doroha",
+        "atlas"
+      ]
+    },
+    "held_out": {
+      "path": "held_out.json",
+      "sha256": "61c187dc6ae05e20bdcc4b760743288f93e97dd23f637e87e6f1080485625c29",
+      "items": 20,
+      "counts_by_kind": {
+        "word": 13,
+        "homograph": 4,
+        "phrase": 3
+      },
+      "homograph_pairs": [
+        "zamok",
+        "vydannia"
+      ]
+    }
+  },
+  "denominator": {
+    "total_items": 40,
+    "dev_items": 20,
+    "held_out_items": 20,
+    "words": 26,
+    "homographs": 8,
+    "homograph_pairs": 4,
+    "phrases": 6
+  },
+  "held_out_custody": {
+    "policy": "held_out.json must never be shown to a model under test during prompt iteration, voice cloning reference selection, pronunciation lexicon tuning, or fine-tuning. Use dev.json for development checks and run held_out.json only for blind candidate scoring and adoption decisions.",
+    "never_tune_on_split": "held_out"
+  },
+  "dictionary_provenance": {
+    "verified_date": "2026-12-02",
+    "russian_sources_excluded": true,
+    "sum11_excluded_as_norm": true,
+    "vesum_db_sha256": "f640772e73b02dfcaf8e219938d22d2d91c9877294291b2f7f4145b3d7b20035",
+    "sources_db_meta_identity_sha256": "371df8c9384bbb1d8061ed1d70817e918a9fc3dde6e1cbfcf70206642414fd84",
+    "ulif_forms_parser_version": "ulif-forms-v4",
+    "ulif_forms_source_fingerprint": "d1d1a93417fe55ec1be950956138089d98d3604c9a85b22603ff577cc594bf12",
+    "ulif_forms_digest": "7487d5ea22eb68949087667f5a84edd7c9f897ddf78be61a8cef5fe1e0a28493",
+    "verify_stress_oracle_digest": "7663bf9f57a2476c47c2cd7c887098efe119eba4f337a30764a2b0189b18881d",
+    "notes": "Every word form is VESUM-attested with zero Russian-shadow matches. Every polysyllabic word stress cites its ULIF entry. Dictionary senses distinguish official СУМ-20 (sum20ua.com), labeled СУМ-20 slovnyk.me mirrors, live ВТС (slovnyk.me/dict/vts), and ULIF proper-noun metadata."
+  },
+  "scoring_policy": {
+    "supported_audio_extensions": [
+      ".wav",
+      ".mp3",
+      ".ogg",
+      ".flac",
+      ".m4a",
+      ".opus"
+    ],
+    "required_asr_language": "uk",
+    "require_stress_judgment_for_pass": true,
+    "native_failure_overrides_item_pass": true,
+    "adoption_gate": {
+      "required_split": "held_out",
+      "require_full_coverage": true,
+      "min_asr_word_match_rate": 0.95,
+      "min_stress_accuracy": 0.95,
+      "min_homograph_accuracy": 1.0,
+      "min_native_sample_size": 10,
+      "min_native_natural_ukrainian_rate": 1.0,
+      "min_native_word_clear_rate": 1.0,
+      "min_native_stress_rate": 0.9
+    }
+  }
+}

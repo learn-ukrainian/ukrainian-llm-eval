@@ -1,0 +1,891 @@
+{
+  "schema": "ukrainian-llm-eval.speech-benchmark-split.v1",
+  "benchmark_id": "uk-speech-stress",
+  "version": "1.0.0",
+  "split": "dev",
+  "description": "Development split of the Ukrainian speech and stress benchmark (20 items: 13 single words, 2 homograph pairs, 3 short phrases). May be used for prompt/pipeline debugging; voice adoption decisions must use held_out.json.",
+  "items": [
+    {
+      "id": "w01_pryvit",
+      "split": "dev",
+      "kind": "word",
+      "text": "привіт",
+      "stressed_text": "приві́т",
+      "accepted_stressed_forms": [
+        "приві́т"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Вітання, адресоване кому-небудь при зустрічі; вираження доброзичливого ставлення.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BF%D1%80%D0%B8%D0%B2%D1%96%D1%82",
+        "record": "sha256:966d879710ab8fd1e8c86b8a68f97ede7e662639ced791c96c66ff95a2a018ae"
+      },
+      "words": [
+        {
+          "word": "привіт",
+          "lemma": "привіт",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "приві́т"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "привіт#1",
+            "entry_id": 185548,
+            "source_entry_fingerprint": "2758c4589f099e102fc12fc4c94a22ef76af443dd937a4a41237b852c8615f3a",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w02_diakuiu",
+      "split": "dev",
+      "kind": "word",
+      "text": "дякую",
+      "stressed_text": "дя́кую",
+      "accepted_stressed_forms": [
+        "дя́кую"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "1-ша особа однини теперішнього часу дієслова дя́кувати: висловлювати, виражати подяку.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D1%8F%D0%BA%D1%83%D0%B2%D0%B0%D1%82%D0%B8",
+        "record": "headword:дя́кувати (I)"
+      },
+      "words": [
+        {
+          "word": "дякую",
+          "lemma": "дякувати",
+          "pos": "verb",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "дя́кую"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дякувати#1",
+            "entry_id": 66678,
+            "source_entry_fingerprint": "458ca0373cf407bb798c952007dd1c0a7d19d1e1f04a83b3a8dda3166360ceef",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w03_mama",
+      "split": "dev",
+      "kind": "word",
+      "text": "мама",
+      "stressed_text": "ма́ма",
+      "accepted_stressed_forms": [
+        "ма́ма"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Ласкаве називання матері й звертання до неї.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BC%D0%B0%D0%BC%D0%B0",
+        "record": "sha256:6da7d33e5b9b9c9d6386779ebb21b799746864e86f405f0a74e7e856a223d519"
+      },
+      "words": [
+        {
+          "word": "мама",
+          "lemma": "мама",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "ма́ма"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "мама#2",
+            "entry_id": 114963,
+            "source_entry_fingerprint": "499ef7928c08e826f94189ee9a76b8d4fc127827d3471ec63ed335a9fb9e485c",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w04_voda",
+      "split": "dev",
+      "kind": "word",
+      "text": "вода",
+      "stressed_text": "вода́",
+      "accepted_stressed_forms": [
+        "вода́"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Прозора безбарвна рідина, що становить собою найпростішу хімічну сполуку водню з киснем.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%B2%D0%BE%D0%B4%D0%B0",
+        "record": "sha256:9edabb94e090c1e1f8cd6926b67a865ac9708eaed3a7a425bed7bd485f434735"
+      },
+      "words": [
+        {
+          "word": "вода",
+          "lemma": "вода",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "вода́"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "вода#1",
+            "entry_id": 45656,
+            "source_entry_fingerprint": "a85f8d6464b7a52be20f98fc1251d04c8ac3cb02364b9634bf15318b9515051f",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w05_knyha",
+      "split": "dev",
+      "kind": "word",
+      "text": "книга",
+      "stressed_text": "кни́га",
+      "accepted_stressed_forms": [
+        "кни́га"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Велика обсягом або важлива за змістом книжка; зшиті в одну оправу аркуші паперу.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BA%D0%BD%D0%B8%D0%B3%D0%B0",
+        "record": "sha256:99e6119a33b69505913de6cc2e23627596ef418864822c21e6c3faf5b6e3fbfe"
+      },
+      "words": [
+        {
+          "word": "книга",
+          "lemma": "книга",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "кни́га"
+          ],
+          "accepted_vowel_indices": [
+            2
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "книга#1",
+            "entry_id": 85317,
+            "source_entry_fingerprint": "5b0c050f3dc87b9cfd64d388e7c504749ccdf0879dc8247d8f1d1d13d8851088",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w06_palianytsia",
+      "split": "dev",
+      "kind": "word",
+      "text": "паляниця",
+      "stressed_text": "паляни́ця",
+      "accepted_stressed_forms": [
+        "паляни́ця"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Хлібина переважно з пшеничного борошна, певним чином замішаного.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BF%D0%B0%D0%BB%D1%8F%D0%BD%D0%B8%D1%86%D1%8F",
+        "record": "sha256:0bd5e6aae88b80173effaeb1a610513a0294e92d79abeecf1d05e59f8d5e7dfa"
+      },
+      "words": [
+        {
+          "word": "паляниця",
+          "lemma": "паляниця",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "паляни́ця"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "паляниця#2",
+            "entry_id": 153070,
+            "source_entry_fingerprint": "2e302529a676c8fdda4756ac490a06e45b830d6adecc49523fe5356549723ef7",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w07_kilometr",
+      "split": "dev",
+      "kind": "word",
+      "text": "кілометр",
+      "stressed_text": "кіломе́тр",
+      "accepted_stressed_forms": [
+        "кіломе́тр"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Одиниця вимірювання довжини, що дорівнює 1000 метрів.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BA%D1%96%D0%BB%D0%BE%D0%BC%D0%B5%D1%82%D1%80",
+        "record": "sha256:0f025b43a868d20eec2f3cc8e81323f0751b62c536c4696810fc8307f4eb3e32"
+      },
+      "words": [
+        {
+          "word": "кілометр",
+          "lemma": "кілометр",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "кіломе́тр"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "кілометр#1",
+            "entry_id": 96659,
+            "source_entry_fingerprint": "975de8e0f8c9e9386021b5bfbed2a3cab289208e5a3a288f90bb07951d6aae87",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w08_pomylka",
+      "split": "dev",
+      "kind": "word",
+      "text": "помилка",
+      "stressed_text": "по́ми́лка",
+      "accepted_stressed_forms": [
+        "по́милка",
+        "поми́лка"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Неправильність у підрахунках, написанні слова, вчинках або діях (подвійний нормативний наголос: по́милка і поми́лка).",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BF%D0%BE%D0%BC%D0%B8%D0%BB%D0%BA%D0%B0",
+        "record": "sha256:7ad51f6b6f473d36372e7648877528ef6cc43fc7a4b3dd50ca362061ad1da620"
+      },
+      "words": [
+        {
+          "word": "помилка",
+          "lemma": "помилка",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": true,
+          "accepted_stressed_variants": [
+            "по́милка",
+            "поми́лка"
+          ],
+          "accepted_vowel_indices": [
+            1,
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "помилка#1",
+            "entry_id": 176192,
+            "source_entry_fingerprint": "afad9e0eebeffa255daa1debd097b89bbac720657aebe68456090e4d31d8bcd2",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w09_vypadok",
+      "split": "dev",
+      "kind": "word",
+      "text": "випадок",
+      "stressed_text": "ви́падок",
+      "accepted_stressed_forms": [
+        "ви́падок"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Те, що сталося, трапилося (звичайно несподівано); подія; обставини.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%B2%D0%B8%D0%BF%D0%B0%D0%B4%D0%BE%D0%BA",
+        "record": "sha256:342009fbd54591c064043a64d3b573952a1e958a80e20e591fa88d864960b508"
+      },
+      "words": [
+        {
+          "word": "випадок",
+          "lemma": "випадок",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "ви́падок"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "випадок#1",
+            "entry_id": 36720,
+            "source_entry_fingerprint": "0c3180764ec36e91540275c39289d6ecb526f1508d28b3d4c57b1b0763d992aa",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w10_zavdannia",
+      "split": "dev",
+      "kind": "word",
+      "text": "завдання",
+      "stressed_text": "завда́ння",
+      "accepted_stressed_forms": [
+        "завда́ння"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Наперед визначений, запланований для виконання обсяг роботи, справа; мета.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B7%D0%B0%D0%B2%D0%B4%D0%B0%D0%BD%D0%BD%D1%8F",
+        "record": "headword:завда́ння"
+      },
+      "words": [
+        {
+          "word": "завдання",
+          "lemma": "завдання",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "завда́ння"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "завдання#1",
+            "entry_id": 72347,
+            "source_entry_fingerprint": "d653b08d01a8ee3078f4eb95d233a7cf53653e8899ae9a0266d5c337a3def16e",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w11_dochka",
+      "split": "dev",
+      "kind": "word",
+      "text": "дочка",
+      "stressed_text": "дочка́",
+      "accepted_stressed_forms": [
+        "дочка́"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Особа жіночої статі стосовно до своїх батьків.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D0%BE%D1%87%D0%BA%D0%B0",
+        "record": "headword:дочка́"
+      },
+      "words": [
+        {
+          "word": "дочка",
+          "lemma": "дочка",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "дочка́"
+          ],
+          "accepted_vowel_indices": [
+            4
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дочка#1",
+            "entry_id": 65112,
+            "source_entry_fingerprint": "a9dce118060e23e774f7f3842259e9ab9729128928575c8655ffed5d6bdbc69d",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w12_razom",
+      "split": "dev",
+      "kind": "word",
+      "text": "разом",
+      "stressed_text": "ра́зом",
+      "accepted_stressed_forms": [
+        "ра́зом"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Спільно, вкупі з ким-, чим-небудь; у той самий час, одночасно.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D1%80%D0%B0%D0%B7%D0%BE%D0%BC",
+        "record": "sha256:8c3a83da68b95acb3e461ef4e12be22be97f2497606cb54edef78ab14930bfbb"
+      },
+      "words": [
+        {
+          "word": "разом",
+          "lemma": "разом",
+          "pos": "adv",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "ра́зом"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF DictUA (homonym_checked=1) + verify_stress override",
+            "entry_key": "разом#1",
+            "entry_id": null,
+            "register_position": "7625:16",
+            "source_entry_fingerprint": "f52c1c0a31c09e63fef037ac53b4c4319b25ec369c416603a9bd40792ecc25fc",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w13_novyi",
+      "split": "dev",
+      "kind": "word",
+      "text": "новий",
+      "stressed_text": "нови́й",
+      "accepted_stressed_forms": [
+        "нови́й"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Який недавно виник, з'явився, не існував раніше; недавно зроблений, створений.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (slovnyk.me mirror; не звірено з офіційним виданням)",
+        "role": "mirror",
+        "url": "https://slovnyk.me/dict/newsum/%D0%BD%D0%BE%D0%B2%D0%B8%D0%B9",
+        "record": "sha256:d7496b5a7c16c54cacddf968a79b5b45000cc1595268f32ba37a07ac03071714"
+      },
+      "words": [
+        {
+          "word": "новий",
+          "lemma": "новий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "нови́й"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "новий#2",
+            "entry_id": 138231,
+            "source_entry_fingerprint": "56ff1e1e2bedbfb92ebd88c4dc66ee4048104e0bbef101bcd4c7757f8905a3c9",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h01a_doroha_road",
+      "split": "dev",
+      "kind": "homograph",
+      "text": "дорога",
+      "stressed_text": "доро́га",
+      "accepted_stressed_forms": [
+        "доро́га"
+      ],
+      "homograph_pair_id": "doroha",
+      "prompt_context_uk": "Смуга землі, по якій їздять і ходять (іменник: доро́га).",
+      "sense_uk": "Смуга землі, по якій їздять і ходять; шлях.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D0%BE%D1%80%D0%BE%D0%B3%D0%B0",
+        "record": "headword:доро́га"
+      },
+      "words": [
+        {
+          "word": "дорога",
+          "lemma": "дорога",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "доро́га"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дорога#1",
+            "entry_id": 64389,
+            "source_entry_fingerprint": "491774e40432250d4525318fd98a3c06d0c88c93a16759ee6a0f9d9249bc4620",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h01b_doroha_expensive",
+      "split": "dev",
+      "kind": "homograph",
+      "text": "дорога",
+      "stressed_text": "дорога́",
+      "accepted_stressed_forms": [
+        "дорога́"
+      ],
+      "homograph_pair_id": "doroha",
+      "prompt_context_uk": "Яка коштує великі гроші або високо ціниться (прикметник жіночого роду: дорога́).",
+      "sense_uk": "Форма жіночого роду прикметника дороги́й: яка коштує великі гроші; близька, мила серцю.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D0%BE%D1%80%D0%BE%D0%B3%D0%B8%D0%B9",
+        "record": "headword:дороги́й (-га́)"
+      },
+      "words": [
+        {
+          "word": "дорога",
+          "lemma": "дорогий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "дорога́"
+          ],
+          "accepted_vowel_indices": [
+            5
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дорогий#1",
+            "entry_id": 64400,
+            "source_entry_fingerprint": "b15ae14f096b3aecd8deba23adf8d36aed7434a89eca8b2e830562ea0a42c34e",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h02a_atlas_maps",
+      "split": "dev",
+      "kind": "homograph",
+      "text": "атлас",
+      "stressed_text": "а́тлас",
+      "accepted_stressed_forms": [
+        "а́тлас"
+      ],
+      "homograph_pair_id": "atlas",
+      "prompt_context_uk": "Збірник географічних, історичних та інших карт (а́тлас).",
+      "sense_uk": "Укладений за певною системою і виданий у формі альбому або книжки збірник географічних, історичних та інших карт.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (офіційне видання, УМІФ НАН України)",
+        "role": "official",
+        "url": "https://sum20ua.com/?wordid=1824",
+        "record": "wordid:1824;sha256:6e3858df1651fa8b4cd0c2b18d8a554330c57b045961ee46f50b215c3ec69d45"
+      },
+      "words": [
+        {
+          "word": "атлас",
+          "lemma": "атлас",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "а́тлас"
+          ],
+          "accepted_vowel_indices": [
+            0
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "атлас#1",
+            "entry_id": 19817,
+            "source_entry_fingerprint": "b8cddbdd98d018d1daaaf3da8b36e445ecbf601f6a2603c4dba59550dcfc680d",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "h02b_atlas_satin",
+      "split": "dev",
+      "kind": "homograph",
+      "text": "атлас",
+      "stressed_text": "атла́с",
+      "accepted_stressed_forms": [
+        "атла́с"
+      ],
+      "homograph_pair_id": "atlas",
+      "prompt_context_uk": "Шовкова або напівшовкова блискуча тканина (атла́с).",
+      "sense_uk": "Шовкова або напівшовкова тканина, блискуча і гладенька з лицьового боку.",
+      "sense_source": {
+        "dictionary": "СУМ-20 (офіційне видання, УМІФ НАН України)",
+        "role": "official",
+        "url": "https://sum20ua.com/?wordid=1825",
+        "record": "wordid:1825;sha256:dfeb90a6e895deb1609c098a8c01c7527e29c7cd529ce42787fbdc5e883a7a0d"
+      },
+      "words": [
+        {
+          "word": "атлас",
+          "lemma": "атлас",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "атла́с"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "атлас#2",
+            "entry_id": 19818,
+            "source_entry_fingerprint": "1d13427a191650b7abac7aefc7aca371e3ed9275475e06dca7bfed655dbfe33b",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p01_dobryi_den",
+      "split": "dev",
+      "kind": "phrase",
+      "text": "добрий день",
+      "stressed_text": "до́брий день",
+      "accepted_stressed_forms": [
+        "до́брий день"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Традиційне вітання під час зустрічі вдень.",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D0%B5%D0%BD%D1%8C",
+        "record": "headword:день (До́брий день!)"
+      },
+      "words": [
+        {
+          "word": "добрий",
+          "lemma": "добрий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "до́брий"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "добрий#1",
+            "entry_id": 10,
+            "source_entry_fingerprint": "08accdfce9d6b15297dad4cfbfe20510467917ab529ce79cc8c97bd4b19dd5b3",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "день",
+          "lemma": "день",
+          "pos": "noun",
+          "requires_stress": false,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "день"
+          ],
+          "accepted_vowel_indices": [],
+          "stress_source": {
+            "authority": "monosyllabic (VESUM verified; no lexical stress contrast)",
+            "entry_key": "vesum:день:noun:inanim:m:v_naz",
+            "entry_id": null,
+            "source_entry_fingerprint": null,
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p02_duzhe_diakuiu",
+      "split": "dev",
+      "kind": "phrase",
+      "text": "дуже дякую",
+      "stressed_text": "ду́же дя́кую",
+      "accepted_stressed_forms": [
+        "ду́же дя́кую"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Вираження великої вдячності (прислівник ду́же + дієслово дя́кую).",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D1%83%D0%B6%D0%B5",
+        "record": "headwords:ду́же;дя́кувати"
+      },
+      "words": [
+        {
+          "word": "дуже",
+          "lemma": "дуже",
+          "pos": "adv",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "ду́же"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дуже#1",
+            "entry_id": 7,
+            "source_entry_fingerprint": "ea5f5d224844126c5fd12c8b4edb9dd35564c0f663e4fd93043610e550a001ea",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "дякую",
+          "lemma": "дякувати",
+          "pos": "verb",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "дя́кую"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дякувати#1",
+            "entry_id": 66678,
+            "source_entry_fingerprint": "458ca0373cf407bb798c952007dd1c0a7d19d1e1f04a83b3a8dda3166360ceef",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p03_dovha_doroha",
+      "split": "dev",
+      "kind": "phrase",
+      "text": "довга дорога",
+      "stressed_text": "до́вга доро́га",
+      "accepted_stressed_forms": [
+        "до́вга доро́га"
+      ],
+      "homograph_pair_id": null,
+      "prompt_context_uk": null,
+      "sense_uk": "Шлях значної довжини або тривалості (контекстне розрізнення омографа доро́га).",
+      "sense_source": {
+        "dictionary": "Великий тлумачний словник сучасної української мови (slovnyk.me)",
+        "role": "vts_live",
+        "url": "https://slovnyk.me/dict/vts/%D0%B4%D0%BE%D0%B2%D0%B3%D0%B8%D0%B9",
+        "record": "headwords:до́вгий;доро́га"
+      },
+      "words": [
+        {
+          "word": "довга",
+          "lemma": "довгий",
+          "pos": "adj",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "до́вга"
+          ],
+          "accepted_vowel_indices": [
+            1
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "довгий#2",
+            "entry_id": 62489,
+            "source_entry_fingerprint": "63b0341a72a3b94942b7dfc89eeb11109245bc097a7471de1d6b23abf7fda53a",
+            "verified_date": "2026-12-02"
+          }
+        },
+        {
+          "word": "дорога",
+          "lemma": "дорога",
+          "pos": "noun",
+          "requires_stress": true,
+          "dual_stress": false,
+          "accepted_stressed_variants": [
+            "доро́га"
+          ],
+          "accepted_vowel_indices": [
+            3
+          ],
+          "stress_source": {
+            "authority": "ULIF ulif_forms (homonym_checked=1)",
+            "entry_key": "дорога#1",
+            "entry_id": 64389,
+            "source_entry_fingerprint": "491774e40432250d4525318fd98a3c06d0c88c93a16759ee6a0f9d9249bc4620",
+            "verified_date": "2026-12-02"
+          }
+        }
+      ]
+    }
+  ]
+}
