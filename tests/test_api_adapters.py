@@ -1,19 +1,20 @@
-"""Offline contract tests for the direct Anthropic and OpenAI API adapters.
+"""Offline contract tests for the direct API adapters.
 
-Every test uses a fake SDK client; nothing here opens a network connection or
-reads a key.  Each test names the defect class it can catch.
+Tests use fake clients or the SDK over a mock transport. Each test names the
+defect class it can catch.
 """
 
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from ukrainian_llm_eval import api_anthropic, api_openai, api_suite
+from ukrainian_llm_eval import api_anthropic, api_gemini, api_openai, api_suite
 from ukrainian_llm_eval.adapters import build_prompt, canonical
 from ukrainian_llm_eval.core import prepare_exam, score_run, write_private_json
 from ukrainian_llm_eval.evidence import EvidenceStore
@@ -427,3 +428,264 @@ def test_runner_path_requires_trial_cap_and_returns_standard_run(monkeypatch):
     assert limited["status"] == "failed" and limited["failure_reason"] == "output_error"
     assert limited["metrics"]["output_tokens"] == 500 and limited["metrics"]["cost_usd"] > 0
     assert set(limited["responses"]) == {item["id"] for item in packet["items"]}
+
+
+def _neon_config(**extra) -> dict:
+    config = _config("gemini-api", "gemini-4-neon")
+    return {**config, **extra}
+
+
+def _gemini_response(responses: dict) -> dict:
+    # Interactions v1 uses steps and reports visible output separately from thoughts.
+    return {
+        "id": "v1_synthetic", "object": "interaction", "model": "gemini-4-neon", "status": "completed",
+        "steps": [
+            {"type": "thought", "signature": "synthetic"},
+            {"type": "model_output", "content": [{"type": "text", "text": canonical({"responses": responses})}]},
+        ],
+        "usage": {
+            "total_input_tokens": 1000, "total_cached_tokens": 200, "total_output_tokens": 23,
+            "total_thought_tokens": 49, "total_tokens": 1072, "total_tool_use_tokens": 0,
+        },
+    }
+
+
+def _gemini_client(create):
+    return SimpleNamespace(interactions=SimpleNamespace(with_raw_response=SimpleNamespace(create=create)))
+
+
+def test_gemini_closed_book_suite_and_runner_score_with_separate_usage(tmp_path, monkeypatch, capsys):
+    """Defect class: successful answer disappears or thinking or cache is counted twice."""
+    packet, key = _packet_and_key()
+    answer = _correct(packet, key)
+    raw = _gemini_response(answer)
+    created = []
+
+    def create(**params):
+        created.append(params)
+        return nullcontext(SimpleNamespace(status_code=200, read=lambda: canonical(raw).encode()))
+
+    _use_client(monkeypatch, api_gemini, _gemini_client(create))
+    config = _neon_config(max_usd_per_trial="3.169728")
+    out = tmp_path / "out"
+    assert api_gemini.main([
+        "--config", str(_write(tmp_path, "config.json", config)),
+        "--questions", str(_write(tmp_path, "questions.json", packet)),
+        "--out-dir", str(out), "--max-usd", "3.169728",
+    ]) == 0
+    assert _last_json(capsys)["ok"] == 1
+    row = json.loads((out / "rows" / "r001-all.json").read_text())
+    run = json.loads((out / "runs" / "repeat-001.json").read_text())
+    runner_run = run_exam(packet, config, "closed-book")
+    assert len(created) == 2 and created[0] == created[1]
+    assert "Оберіть" in created[0]["input"]
+    assert created[0]["timeout"] == 60 and created[0]["automatic_continuation"] is False
+    assert row["identity"]["session_id"] == runner_run["identity"]["session_id"] == "v1_synthetic"
+    assert runner_run["identity"]["harness"] == "gemini-interactions"
+    assert runner_run["comparison"] == run["comparison"]
+    for result in (row, run, runner_run):
+        assert result["status"] == "ok" and result["responses"] == answer
+        assert result["identity"]["effective_model"] == "gemini-4-neon"
+        assert result["identity"]["requested_effort"] == "high"
+        assert result["identity"]["effective_effort"] == "unknown"
+        assert "cached input at full price" in result["identity"]["cost_price_source"]
+        metrics = result["metrics"]
+        assert metrics["input_tokens"] == 1000 and metrics["cached_input_tokens"] == 200
+        assert metrics["visible_output_tokens"] == 23 and metrics["thought_tokens"] == 49
+        assert metrics["output_tokens"] == 72 and metrics["total_tokens"] == 1072
+        assert metrics["cost_usd"] == pytest.approx(0.00408)
+        assert metrics["tool_calls"] == 0
+    assert score_run(packet, key, run)["raw_points"] == score_run(packet, key, runner_run)["raw_points"] == 2
+    receipt = EvidenceStore(out / "evidence").verify("repeat-001")
+    assert receipt["terminal_status"] == "completed" and receipt["denominator"] == 2
+    log = next((out / "evidence").rglob("events.jsonl"))
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [event["payload"]["raw"] for event in events if event["kind"] == "api_response"] == [raw]
+
+
+def test_gemini_offline_estimate_and_caps_refuse_before_client(tmp_path, monkeypatch, capsys):
+    """Defect class: an offline byte estimate is used as the authorization ceiling."""
+    _forbid_client(monkeypatch, api_gemini)
+    packet, _ = _packet_and_key()
+    config = _neon_config()
+    path = _write(tmp_path, "config.json", config)
+    out = tmp_path / "out"
+    args = ["--config", str(path), "--questions", str(_write(tmp_path, "questions.json", packet))]
+    assert api_gemini.main(args + ["--dry-run"]) == 0
+    estimate = _last_json(capsys)
+    assert estimate["status"] == "dry_run" and estimate["requests"] == 1
+    assert estimate["estimated_input_tokens"] < estimate["budget_input_tokens"] == 1_046_576
+    assert estimate["estimated_usd"] == pytest.approx((3 * estimate["estimated_input_tokens"] + 15 * 2000) / 1e6)
+    assert estimate["estimated_usd_upper_bound"] == pytest.approx(3.169728)
+    assert "cached input at full price" in estimate["price_source"]
+    paid = args + ["--out-dir", str(out)]
+    assert api_gemini.main(paid + ["--max-usd", "3.169727"]) == 2
+    assert _last_json(capsys)["status"] == "refused" and not out.exists()
+    config["max_usd_per_trial"] = "3.169727"
+    trial_config = _write(tmp_path, "trial-config.json", config)
+    assert api_gemini.main(["--config", str(trial_config), *paid[2:], "--max-usd", "4"]) == 2
+    assert _last_json(capsys)["status"] == "refused" and not out.exists()
+    assert run_exam(packet, _neon_config(), "closed-book")["status"] == "failed"
+    assert run_exam(packet, config, "closed-book")["status"] == "failed"
+    assert run_exam(packet, _neon_config(max_usd_per_trial="4"), "sources")["failure_reason"] == "capability_error"
+    largest = _neon_config(max_output_tokens=65_536)
+    assert api_suite.request_upper_bound_usd(largest, {}) == Decimal("3.932160")
+
+
+@pytest.mark.parametrize("override", [
+    {"model": "gemini-4-hydrogen"},
+    {"model": "models/gemini-4-neon"},
+    {"effort": "medium"},
+    {"effort": None},
+    {"max_output_tokens": 65_537},
+    {"tools": ["verify_word"]},
+    {"usd_per_mtok": {"input": 0, "output": 0}},
+])
+def test_gemini_rejects_other_routes_and_controls(override):
+    """Defect class: a different condition, price, effort or model enters the request plan."""
+    with pytest.raises(api_suite.AdapterError):
+        api_suite.validate_api_config(_neon_config(**override))
+
+
+def test_gemini_refuses_sdk_debug_logging(monkeypatch):
+    """Defect class: the SDK debug logger exposes request headers."""
+    monkeypatch.setenv("GOOGLE_GENAI_DEBUG", " YES ")
+    with pytest.raises(api_suite.AdapterError, match="GOOGLE_GENAI_DEBUG"):
+        api_gemini.make_client()
+
+
+def test_gemini_gec_accepts_ukrainian_text_and_rejects_multiple_lines():
+    """Defect class: schema portability weakens the local GEC answer validator."""
+    packet = {"schema": GEC_PACKET_SCHEMA, "items": [{"id": "q0001"}]}
+    config = _neon_config()
+    request = api_gemini.build_request(packet, config, "synthetic")
+    answer_schema = request["response_format"]["schema"]["properties"]["responses"]["properties"]["q0001"]
+    assert answer_schema == {"type": "string"}
+    answer = {"q0001": "Це слово ."}
+    assert api_gemini.read_answers(_gemini_response(answer), packet, config)["responses"] == answer
+    with pytest.raises(api_suite.AdapterError, match="schema mismatch"):
+        api_gemini.read_answers(_gemini_response({"q0001": "Це слово .\nЦе слово ."}), packet, config)
+
+
+def test_gemini_runner_records_timeout_without_retry_or_cost_assumption(monkeypatch):
+    """Defect class: the public runner masks a timeout or assumes a timed-out request was free."""
+    packet, _ = _packet_and_key()
+    calls = []
+
+    def create(**params):
+        calls.append(params)
+        raise TimeoutError("synthetic transport detail")
+
+    _use_client(monkeypatch, api_gemini, _gemini_client(create))
+    events = []
+    run = run_exam(packet, _neon_config(max_usd_per_trial="4"), "closed-book",
+                   evidence=lambda kind, payload: events.append((kind, payload)))
+    assert len(calls) == 1
+    assert run["status"] == "failed" and run["failure_reason"] == "timeout"
+    assert run["metrics"]["cost_usd"] is None
+    assert ("api_response", {"raw": None, "transport_failure": "timeout"}) in events
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    (lambda raw: raw.update(model="gemini-4-hydrogen"), "model_error"),
+    (lambda raw: raw.update(status="incomplete"), "output_error"),
+    (lambda raw: raw.update(status="requires_continuation", continuation_token="synthetic"), "output_error"),
+    (lambda raw: raw.update(error={"code": "internal", "message": "synthetic"}), "response_error"),
+    (lambda raw: raw["steps"].insert(1, {"type": "google_search_call"}), "tool_policy_error"),
+    (lambda raw: raw["steps"][-1]["content"][0].update(annotations=[{"type": "url_citation"}]), "tool_policy_error"),
+    (lambda raw: raw["usage"].update(total_tool_use_tokens=2), "tool_policy_error"),
+    (lambda raw: raw["usage"].update(total_thought_tokens=2000, total_tokens=3023), "output_error"),
+    (lambda raw: raw["steps"].append({"type": "refusal"}), "response_error"),
+    (lambda raw: raw["steps"][-1]["content"][0].update(text='{"responses":{}}'), "response_error"),
+    (lambda raw: raw.pop("usage"), "response_error"),
+    (lambda raw: raw["usage"].pop("total_thought_tokens"), "adapter_error"),
+])
+def test_gemini_rejects_invalid_wire_result_on_both_entry_points(tmp_path, monkeypatch, capsys, change, reason):
+    """Defect class: a forbidden, unbillable, incomplete or malformed reply is scored."""
+    packet, key = _packet_and_key()
+    raw = _gemini_response(_correct(packet, key))
+    change(raw)
+
+    def create(**_):
+        return nullcontext(SimpleNamespace(status_code=200, read=lambda: canonical(raw).encode()))
+
+    _use_client(monkeypatch, api_gemini, _gemini_client(create))
+    config = _neon_config(max_usd_per_trial="4")
+    out = tmp_path / "out"
+    assert api_gemini.main([
+        "--config", str(_write(tmp_path, "config.json", config)),
+        "--questions", str(_write(tmp_path, "questions.json", packet)),
+        "--out-dir", str(out), "--max-usd", "4",
+    ]) == 2
+    summary = _last_json(capsys)
+    assert summary["failed"] == 1
+    row = json.loads((out / "rows" / "r001-all.json").read_text())
+    run = run_exam(packet, config, "closed-book")
+    assert row["status"] == run["status"] == "failed"
+    assert row["failure_reason"] == run["failure_reason"] == reason
+    assert row["responses"] is None and all(answer is None for answer in run["responses"].values())
+    assert summary["cost_usd"] == row["metrics"]["cost_usd"] == run["metrics"]["cost_usd"]
+
+
+@pytest.mark.parametrize("outcome", ["completed", "requires_continuation", "http_503", "read_timeout", "redirect"])
+def test_gemini_pinned_sdk_serializes_one_post_with_fixed_timeout(monkeypatch, outcome):
+    """Defect class: the real SDK changes the wire request or submits a second paid POST."""
+    genai = pytest.importorskip("google.genai")
+    import httpx2
+
+    packet, key = _packet_and_key()
+    raw = _gemini_response(_correct(packet, key))
+    requests = []
+
+    def send(request):
+        requests.append(request)
+        if outcome == "http_503":
+            return httpx2.Response(503, json={"error": {"code": 503, "message": "synthetic", "status": "UNAVAILABLE"}})
+        if outcome == "read_timeout":
+            raise httpx2.ReadTimeout("synthetic", request=request)
+        if outcome == "redirect":
+            return httpx2.Response(307, headers={"Location": "https://example.invalid/duplicate"})
+        if outcome == "requires_continuation":
+            raw.update(status=outcome, continuation_token="synthetic")
+        return httpx2.Response(200, json=raw)
+
+    real_client = genai.Client
+
+    def isolated_client(*, vertexai, debug_config, http_options):
+        assert not vertexai
+        assert debug_config.client_mode is None
+        assert http_options.client_args == {"follow_redirects": False, "trust_env": False}
+        http_options.client_args["transport"] = httpx2.MockTransport(send)
+        return real_client(
+            vertexai=vertexai, debug_config=debug_config, http_options=http_options, api_key="offline-placeholder",
+        )
+
+    monkeypatch.delenv("GOOGLE_GENAI_DEBUG", raising=False)
+    monkeypatch.setenv("GOOGLE_GENAI_CLIENT_MODE", "record")
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://example.invalid/unexpected-route")
+    monkeypatch.setattr(genai, "Client", isolated_client)
+    config = _neon_config(timeout_seconds=13, temperature=0.25)
+    prompt = build_prompt(packet, "closed-book", max_tool_calls=1)
+    params = api_gemini.build_request(packet, config, prompt)
+    with api_gemini.make_client() as client:
+        if outcome in {"http_503", "read_timeout", "redirect"}:
+            with pytest.raises(Exception) as err:
+                api_gemini.call(client, params, config["timeout_seconds"])
+            assert api_suite.sdk_reason(err.value) == {
+                "http_503": "http_status_503", "read_timeout": "timeout", "redirect": "response_error",
+            }[outcome]
+        else:
+            assert api_gemini.call(client, params, config["timeout_seconds"]) == raw
+    request, = requests
+    assert request.method == "POST"
+    assert str(request.url) == "https://generativelanguage.googleapis.com/v1/interactions"
+    assert request.extensions["timeout"] == dict.fromkeys(("connect", "read", "write", "pool"), 13)
+    assert json.loads(request.content) == {
+        "model": "gemini-4-neon", "input": prompt,
+        "generation_config": {
+            "max_output_tokens": 2000, "thinking_level": "high", "thinking_summaries": "none",
+            "tool_choice": "none", "temperature": 0.25,
+        },
+        "response_format": {"type": "text", "mime_type": "application/json", "schema": api_suite.api_schema(packet)},
+        "background": False, "cache_control": "off", "store": False, "stream": False, "tools": [],
+    }

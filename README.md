@@ -43,11 +43,11 @@ and backend-model attestation remain separate gates.
 The [Responses API runbook](docs/responses-http.md) covers DeepSeek's stateless
 HTTP route, including complete tool history and reasoning-inclusive output caps.
 
-## Paid direct API runs (Anthropic, OpenAI)
+## Paid direct API runs (Anthropic, Gemini, OpenAI)
 
-`api_anthropic` (Messages API) and `api_openai` (Responses API) are closed-book adapters with fixed per-call settings, one synchronous request at a time. Install their locked SDKs with `uv sync --locked --no-install-project --extra dev --extra api && uv sync --locked --no-build-isolation --offline --extra dev --extra api`. The SDKs read `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` from the environment; this package never reads, prints or stores a key.
+`api_anthropic` (Messages API), `api_gemini` (Gemini Developer Interactions API) and `api_openai` (Responses API) are closed-book adapters with fixed per-call settings, one synchronous request at a time. Install their locked SDKs with `uv sync --locked --no-install-project --extra dev --extra api && uv sync --locked --no-build-isolation --offline --extra dev --extra api`. The SDKs read their standard environment variables (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, and `OPENAI_API_KEY`). Key handling stays inside the SDK.
 
-A configuration uses the usual `zno-nmt.config.v1` fields with `"adapter": "anthropic-api"` or `"openai-api"`, `"tools": []`, and optional `"temperature"`. Claude Opus 5.5 rejects `temperature`, so leave it out for that model; the null value is recorded. `max_output_tokens` also bounds thinking or reasoning. Example `.runtime/api/opus.json`:
+A configuration uses the usual `zno-nmt.config.v1` fields with `"adapter": "anthropic-api"`, `"gemini-api"` or `"openai-api"`, `"tools": []`, and optional `"temperature"`. For Claude Opus 5.5, omit `temperature` to record a null value. `max_output_tokens` also bounds thinking or reasoning. Example `.runtime/api/opus.json`:
 
 ```json
 {"schema": "zno-nmt.config.v1", "adapter": "anthropic-api", "model": "claude-opus-5-5", "effort": "high",
@@ -67,6 +67,19 @@ Add `--dry-run` to print the request count, offline cost estimate (`estimated_us
 ```
 
 Use a segment plan. Anthropic structured output allows at most 16 union-typed answers per request, and a request over that limit is refused before any call. Every request gets a row in `rows/` with the model, settings, token usage and estimated cost, even when its answer fails. Malformed response data fails only its own row: a token count above 2^53 − 1 is invalid usage, and a response that UTF-8 JSON cannot hold (a lone surrogate) is kept losslessly as ASCII-escaped JSON in an `api_response_unencodable` evidence event. Each repeat is reassembled into `runs/repeat-NNN.json` and an evidence attempt in `evidence/`. Score them as usual with `score --run` or `score-gec --run-evidence-dir DIR/evidence --attempt-id repeat-001`. The `run` and `pair` commands also accept these configurations, but only with a per-trial cap, `"max_usd_per_trial"`. Requests are never retried: the SDK retry is off, so a retry cannot create a second paid request.
+
+### Gemini 4 Neon
+
+Use the configuration above with `"adapter": "gemini-api"`, `"model": "gemini-4-neon"` and `"effort": "high"`. The adapter uses `google-genai==3.8.0` for one stateless `POST /v1/interactions` with schema-constrained JSON. Automatic continuation, retries, redirects, cache writes and tools are disabled. Google can still read implicit cache entries. `timeout_seconds` sets the SDK transport timeout for connection, pool, write and read operations. The adapter refuses SDK debug mode because it logs request headers. [Interactions v1 reference](https://aistudio.google.com/api-reference/interactions-api?api-version=v1) · [Structured output](https://aistudio.google.com/docs/structured-output) · [Long decode and continuation](https://aistudio.google.com/docs/long-decode)
+
+```sh
+.venv/bin/python -m ukrainian_llm_eval.api_gemini --config .runtime/api/neon.json \
+  --questions .runtime/ulp/questions.json --segment-plan .runtime/ulp/segments.json --dry-run
+```
+
+The dry run prices its UTF-8 byte-based input estimate and full combined output allowance at $3 and $15 per million tokens, respectively. Budget checks use a separate ceiling. Given a configured output limit of `O` tokens, the most expensive allocation of the 1,048,576-token shared context is `O` thinking plus visible output tokens and `1,048,576 - O` input tokens. The maximum synchronous limit of 65,536 gives a ceiling of $3.932160 per request at standard list prices. The configured limit of 4,096 in the example gives $3.194880. The suite sums the ceiling across all segments and repeats and checks `--max-usd` and any `max_usd_per_trial` before client creation. [Neon limits and standard rates](https://aistudio.google.com/docs/models/gemini-4-neon) · [Combined thinking and output limit](https://aistudio.google.com/docs/thinking#token-limits)
+
+The receipt reports a conservative list-price equivalent, with cached input included once at full input price. Its `input_tokens` includes the `cached_input_tokens` subset. Its `output_tokens` sums `visible_output_tokens` and `thought_tokens` once each. The provider-reported `total_tokens` is retained separately. The ceiling applies to tokens at documented rates. Actual invoices and live model behavior require production evidence.
 
 ## Evaluation boundaries
 

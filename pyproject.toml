@@ -21,9 +21,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# Direct paid API adapters (api_anthropic, api_openai); tests use fakes and need neither.
+# Direct paid API adapters. Contract tests can run without the provider SDKs.
 api = [
   "anthropic>=0.108",
+  "google-genai==3.8.0",
   "openai>=1.109",
 ]
 dev = [
@@ -38,6 +39,7 @@ ukrainian-llm-eval = "ukrainian_llm_eval.__main__:main"
 ukrainian-llm-eval-mcp-proxy = "ukrainian_llm_eval.mcp_proxy:main"
 ukrainian-llm-eval-codex-reference = "ukrainian_llm_eval.codex_reference_bridge:main"
 ukrainian-llm-eval-anthropic = "ukrainian_llm_eval.api_anthropic:main"
+ukrainian-llm-eval-gemini = "ukrainian_llm_eval.api_gemini:main"
 ukrainian-llm-eval-openai = "ukrainian_llm_eval.api_openai:main"
 
 [tool.setuptools.packages.find]
