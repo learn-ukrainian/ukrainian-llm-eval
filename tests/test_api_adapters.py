@@ -7,10 +7,12 @@ defect class it can catch.
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -505,6 +507,8 @@ def test_gemini_closed_book_suite_and_runner_score_with_separate_usage(tmp_path,
 
 def test_gemini_offline_estimate_and_caps_refuse_before_client(tmp_path, monkeypatch, capsys):
     """Defect class: an offline byte estimate is used as the authorization ceiling."""
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     _forbid_client(monkeypatch, api_gemini)
     packet, _ = _packet_and_key()
     config = _neon_config()
@@ -554,6 +558,26 @@ def test_gemini_refuses_sdk_debug_logging(monkeypatch):
         api_gemini.make_client()
 
 
+@pytest.mark.parametrize("google_key", ["offline-google-placeholder", ""], ids=["populated", "empty"])
+def test_gemini_refuses_ambiguous_key_environment_before_sdk_client(monkeypatch, caplog, google_key):
+    """Defect class: SDK key precedence silently selects a billing account."""
+    monkeypatch.delenv("GOOGLE_GENAI_DEBUG", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", google_key)
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-gemini-placeholder")
+    constructor = Mock(side_effect=AssertionError("SDK client construction must not be reached"))
+    genai = SimpleNamespace(Client=constructor, types=SimpleNamespace(HttpOptions=dict, HttpRetryOptions=dict))
+    monkeypatch.setitem(sys.modules, "google", SimpleNamespace(genai=genai))
+    monkeypatch.setitem(sys.modules, "google.genai", genai)
+    monkeypatch.setitem(sys.modules, "google.genai.client", SimpleNamespace(DebugConfig=dict))
+
+    with pytest.raises(api_suite.AdapterError) as error:
+        api_gemini.make_client()
+
+    constructor.assert_not_called()
+    assert str(error.value) == "API configuration is ambiguous. Set only one of GOOGLE_API_KEY or GEMINI_API_KEY."
+    assert not caplog.records
+
+
 def test_gemini_gec_accepts_ukrainian_text_and_rejects_multiple_lines():
     """Defect class: schema portability weakens the local GEC answer validator."""
     packet = {"schema": GEC_PACKET_SCHEMA, "items": [{"id": "q0001"}]}
@@ -588,8 +612,8 @@ def test_gemini_runner_records_timeout_without_retry_or_cost_assumption(monkeypa
 
 @pytest.mark.parametrize(("change", "reason"), [
     (lambda raw: raw.update(model="gemini-4-hydrogen"), "model_error"),
-    (lambda raw: raw.update(status="incomplete"), "output_error"),
-    (lambda raw: raw.update(status="requires_continuation", continuation_token="synthetic"), "output_error"),
+    pytest.param(lambda raw: raw.update(status="incomplete"), "output_error", id="incomplete-status"),
+    pytest.param(lambda raw: raw.update(continuation_token="synthetic"), "output_error", id="completed-with-token"),
     (lambda raw: raw.update(error={"code": "internal", "message": "synthetic"}), "response_error"),
     (lambda raw: raw["steps"].insert(1, {"type": "google_search_call"}), "tool_policy_error"),
     (lambda raw: raw["steps"][-1]["content"][0].update(annotations=[{"type": "url_citation"}]), "tool_policy_error"),
@@ -605,8 +629,11 @@ def test_gemini_rejects_invalid_wire_result_on_both_entry_points(tmp_path, monke
     packet, key = _packet_and_key()
     raw = _gemini_response(_correct(packet, key))
     change(raw)
+    calls = 0
 
     def create(**_):
+        nonlocal calls
+        calls += 1
         return nullcontext(SimpleNamespace(status_code=200, read=lambda: canonical(raw).encode()))
 
     _use_client(monkeypatch, api_gemini, _gemini_client(create))
@@ -617,18 +644,27 @@ def test_gemini_rejects_invalid_wire_result_on_both_entry_points(tmp_path, monke
         "--questions", str(_write(tmp_path, "questions.json", packet)),
         "--out-dir", str(out), "--max-usd", "4",
     ]) == 2
+    assert calls == 1
     summary = _last_json(capsys)
     assert summary["failed"] == 1
     row = json.loads((out / "rows" / "r001-all.json").read_text())
     run = run_exam(packet, config, "closed-book")
+    assert calls == 2
     assert row["status"] == run["status"] == "failed"
     assert row["failure_reason"] == run["failure_reason"] == reason
     assert row["responses"] is None and all(answer is None for answer in run["responses"].values())
     assert summary["cost_usd"] == row["metrics"]["cost_usd"] == run["metrics"]["cost_usd"]
 
 
-@pytest.mark.parametrize("outcome", ["completed", "requires_continuation", "http_503", "read_timeout", "redirect"])
-def test_gemini_pinned_sdk_serializes_one_post_with_fixed_timeout(monkeypatch, outcome):
+@pytest.mark.parametrize(("outcome", "key_var"), [
+    pytest.param("completed", "GOOGLE_API_KEY", id="google-key-only"),
+    pytest.param("completed", "GEMINI_API_KEY", id="gemini-key-only"),
+    ("requires_continuation", "GEMINI_API_KEY"),
+    ("http_503", "GEMINI_API_KEY"),
+    ("read_timeout", "GEMINI_API_KEY"),
+    ("redirect", "GEMINI_API_KEY"),
+])
+def test_gemini_pinned_sdk_serializes_one_post_with_fixed_timeout(monkeypatch, outcome, key_var):
     """Defect class: the real SDK changes the wire request or submits a second paid POST."""
     genai = pytest.importorskip("google.genai")
     import httpx2
@@ -656,11 +692,12 @@ def test_gemini_pinned_sdk_serializes_one_post_with_fixed_timeout(monkeypatch, o
         assert debug_config.client_mode is None
         assert http_options.client_args == {"follow_redirects": False, "trust_env": False}
         http_options.client_args["transport"] = httpx2.MockTransport(send)
-        return real_client(
-            vertexai=vertexai, debug_config=debug_config, http_options=http_options, api_key="offline-placeholder",
-        )
+        return real_client(vertexai=vertexai, debug_config=debug_config, http_options=http_options)
 
     monkeypatch.delenv("GOOGLE_GENAI_DEBUG", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv(key_var, "offline-placeholder")
     monkeypatch.setenv("GOOGLE_GENAI_CLIENT_MODE", "record")
     monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", "https://example.invalid/unexpected-route")
     monkeypatch.setattr(genai, "Client", isolated_client)
@@ -687,5 +724,5 @@ def test_gemini_pinned_sdk_serializes_one_post_with_fixed_timeout(monkeypatch, o
             "tool_choice": "none", "temperature": 0.25,
         },
         "response_format": {"type": "text", "mime_type": "application/json", "schema": api_suite.api_schema(packet)},
-        "background": False, "cache_control": "off", "store": False, "stream": False, "tools": [],
+        "background": False, "cache_control": {"mode": "off"}, "store": False, "stream": False, "tools": [],
     }

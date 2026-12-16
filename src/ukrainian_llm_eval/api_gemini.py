@@ -18,6 +18,8 @@ def make_client() -> Any:
     # This SDK debug logger includes raw request headers and bodies.
     if os.getenv("GOOGLE_GENAI_DEBUG", "").strip().lower() in {"true", "1", "yes", "on"}:
         raise AdapterError("API configuration requires GOOGLE_GENAI_DEBUG to be disabled")
+    if "GOOGLE_API_KEY" in os.environ and "GEMINI_API_KEY" in os.environ:
+        raise AdapterError("API configuration is ambiguous. Set only one of GOOGLE_API_KEY or GEMINI_API_KEY.")
     try:
         from google import genai
         from google.genai import types
@@ -59,7 +61,7 @@ def build_request(packet: Mapping[str, Any], config: Mapping[str, Any], prompt: 
             "type": "text", "mime_type": "application/json", "schema": api_suite.api_schema(packet, line_pattern=False),
         },
         "tools": [],
-        "cache_control": "off",
+        "cache_control": {"mode": "off"},
         "store": False,
         "background": False,
         "stream": False,
