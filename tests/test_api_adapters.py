@@ -224,6 +224,77 @@ def test_dry_run_counts_segment_requests_without_key(tmp_path, monkeypatch, caps
         api_suite.prices(_config("anthropic-api", "claude-unpriced"))
 
 
+@pytest.mark.parametrize("digit_blocks", [0, 100_000], ids=["short-packet", "possible-long-context"])
+def test_openai_sol_preflight_refuses_budgets_below_long_context_bound(tmp_path, monkeypatch, capsys, digit_blocks):
+    """Defect class: an unknown Sol price or a short-context estimate that admits a costlier request."""
+    exam = json.loads(json.dumps(_EXAM))
+    exam["items"][0]["options"][0]["text"] += "0123456789" * digit_blocks
+    packet, _key = prepare_exam(exam)
+    _forbid_client(monkeypatch, api_openai)
+    config = _config("openai-api", "gpt-6.2-sol")
+    questions = ["--questions", str(_write(tmp_path, "q.json", packet))]
+    base = ["--config", str(_write(tmp_path, "c.json", config)), *questions]
+
+    assert api_openai.main(base + ["--dry-run"]) == 0
+    estimate = _last_json(capsys)
+    assert (estimate["status"], estimate["requests"]) == ("dry_run", 1)
+    assert estimate["usd_per_mtok"] == {"input": "4", "output": "15"}
+    assert estimate["estimated_input_tokens"] == 922_000
+    assert estimate["estimated_input_usd"] == 3.688
+    assert estimate["estimated_usd_upper_bound"] == 3.718
+
+    # $2 would admit this request if even the model's full input allowance used short rates.
+    out = tmp_path / "out"
+    assert api_openai.main(base + ["--out-dir", str(out), "--max-usd", "2"]) == 2
+    refused = _last_json(capsys)
+    assert refused["status"] == "refused" and refused["estimated_usd_upper_bound"] == 3.718
+    config["max_usd_per_trial"] = "2"
+    assert api_openai.main(["--config", str(_write(tmp_path, "capped.json", config)), *questions,
+                            "--out-dir", str(out), "--max-usd", "4"]) == 2
+    assert _last_json(capsys)["status"] == "refused"
+    assert not out.exists()
+
+    prompt = build_prompt(packet, "closed-book", max_tool_calls=1)
+    with pytest.raises(api_suite.AdapterError, match="estimate exceeds max_usd_per_trial"):
+        api_suite.run_api_trial(packet, config, "closed-book", prompt=prompt)
+
+
+@pytest.mark.parametrize(("input_tokens", "override", "expected_usd"), [
+    (272_000, None, 0.549),
+    (272_001, None, 1.095504),
+    (272_001, {"input": "7", "output": "11"}, 1.909507),
+], ids=["short-at-threshold", "long-above-threshold", "override-above-threshold"])
+def test_openai_sol_rows_price_full_reported_usage_at_exact_tier(
+    tmp_path, monkeypatch, capsys, input_tokens, override, expected_usd,
+):
+    """Defect class: mispricing the boundary or cached inputs, or ignoring a configured rate."""
+    packet, _key = _packet_and_key()
+
+    def create(**params):
+        response = _openai_response(params)
+        response["usage"] = {"input_tokens": input_tokens, "output_tokens": 500, "total_tokens": input_tokens + 500,
+                             "input_tokens_details": {"cached_tokens": 200_000}}
+        return response
+
+    _use_client(monkeypatch, api_openai, SimpleNamespace(responses=SimpleNamespace(create=create)))
+    config = _config("openai-api", "gpt-6.2-sol", max_usd_per_trial="3.718")
+    if override is not None:
+        config["usd_per_mtok"] = override
+    out = tmp_path / "out"
+    assert api_openai.main([
+        "--config", str(_write(tmp_path, "c.json", config)), "--questions", str(_write(tmp_path, "q.json", packet)),
+        "--out-dir", str(out), "--max-usd", "3.718",
+    ]) == 0
+    summary = _last_json(capsys)
+    row = json.loads((out / "rows" / "r001-all.json").read_text())
+    assert row["metrics"]["input_tokens"] == input_tokens
+    assert row["metrics"]["cost_usd"] == summary["cost_usd"] == expected_usd
+    if override is not None:
+        estimate = json.loads((out / "suite.json").read_text())["estimate"]
+        assert estimate["usd_per_mtok"] == override
+        assert estimate["estimated_input_tokens"] < 272_000
+
+
 def test_segmented_run_maps_answers_back_and_keeps_transport_failures(tmp_path, monkeypatch, capsys):
     """Defect class: segment answers attached to the wrong source item, or a failed request scored as ok."""
     packet, key = _packet_and_key()

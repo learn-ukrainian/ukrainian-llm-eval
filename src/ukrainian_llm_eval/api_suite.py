@@ -43,6 +43,12 @@ LIST_PRICES_USD_PER_MTOK: dict[str, tuple[str, str]] = {
     "gpt-6.1-sol": ("2", "10"),
 }
 PRICES_CHECKED = "2026-11-16"
+# Standard pricing and limits checked 2026-12-16 on
+# https://developers.openai.com/api/docs/models/gpt-6.2-sol.
+_SOL_SHORT_CONTEXT_MAX_INPUT_TOKENS = 272_000
+_SOL_MAX_INPUT_TOKENS = 922_000
+_SOL_SHORT_PRICES = (Decimal(2), Decimal(10))
+_SOL_LONG_PRICES = (Decimal(4), Decimal(15))
 _MILLION = Decimal(1_000_000)
 _PROVIDERS = {
     "anthropic-api": {
@@ -143,11 +149,19 @@ def preflight(config: Mapping[str, Any], condition: str) -> dict[str, Any]:
     }
 
 
-def prices(config: Mapping[str, Any]) -> tuple[Decimal, Decimal]:
-    """Return list prices per million tokens; unknown models need ``usd_per_mtok``."""
+def _uses_builtin_sol_prices(config: Mapping[str, Any]) -> bool:
+    return config.get("adapter") == "openai-api" and config["model"] == "gpt-6.2-sol" and "usd_per_mtok" not in config
+
+
+def prices(config: Mapping[str, Any], *, input_tokens: int | None = None) -> tuple[Decimal, Decimal]:
+    """Return USD per million tokens, using Sol's long-context rates before usage is known."""
     if "usd_per_mtok" in config:
         override = config["usd_per_mtok"]
         return _decimal(override["input"], "usd_per_mtok"), _decimal(override["output"], "usd_per_mtok")
+    if _uses_builtin_sol_prices(config):
+        if input_tokens is not None and input_tokens <= _SOL_SHORT_CONTEXT_MAX_INPUT_TOKENS:
+            return _SOL_SHORT_PRICES
+        return _SOL_LONG_PRICES
     if config["model"] not in LIST_PRICES_USD_PER_MTOK:
         raise AdapterError("model price is unknown; set usd_per_mtok in the configuration")
     raw_in, raw_out = LIST_PRICES_USD_PER_MTOK[config["model"]]
@@ -210,10 +224,17 @@ def estimate_input_tokens(params: Mapping[str, Any]) -> int:
     return math.ceil(len(adapters.canonical(params).encode("utf-8")) / 2) + 64
 
 
+def _budget_input_tokens(config: Mapping[str, Any], params: Mapping[str, Any]) -> int:
+    # The offline byte estimate cannot bound Sol's provider-side prompt and schema tokenization.
+    if _uses_builtin_sol_prices(config):
+        return _SOL_MAX_INPUT_TOKENS
+    return estimate_input_tokens(params)
+
+
 def request_upper_bound_usd(config: Mapping[str, Any], params: Mapping[str, Any]) -> Decimal:
     """Estimated input plus the full output allowance (which includes thinking)."""
     price_in, price_out = prices(config)
-    return (estimate_input_tokens(params) * price_in + config["max_output_tokens"] * price_out) / _MILLION
+    return (_budget_input_tokens(config, params) * price_in + config["max_output_tokens"] * price_out) / _MILLION
 
 
 def usage_cost(config: Mapping[str, Any], usage: Mapping[str, Any]) -> Decimal:
@@ -222,9 +243,10 @@ def usage_cost(config: Mapping[str, Any], usage: Mapping[str, Any]) -> Decimal:
     Cache writes (unused here) are charged at twice the input price and cache
     reads at the full input price, so the figure does not under-count.
     """
-    price_in, price_out = prices(config)
     tokens_in = usage["input_tokens"] + usage.get("cache_read_input_tokens", 0)
     tokens_in += 2 * usage.get("cache_creation_input_tokens", 0)
+    # OpenAI includes cached tokens in input_tokens, so this selects the tier and charges cache reads at full price.
+    price_in, price_out = prices(config, input_tokens=usage["input_tokens"])
     return (tokens_in * price_in + usage["output_tokens"] * price_out) / _MILLION
 
 
@@ -484,8 +506,14 @@ def _requests(provider: ModuleType, config: dict[str, Any], units: list[dict[str
 
 def _estimate(config: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[dict[str, Any], Decimal]:
     price_in, price_out = prices(config)
-    input_tokens = sum(estimate_input_tokens(request["params"]) for request in requests)
+    input_tokens = sum(_budget_input_tokens(config, request["params"]) for request in requests)
     total = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
+    if "usd_per_mtok" in config:
+        price_source = "configuration"
+    elif _uses_builtin_sol_prices(config):
+        price_source = "long-context list price and model input limit checked 2026-12-16"
+    else:
+        price_source = f"list price checked {PRICES_CHECKED}"
     return {
         "requests": len(requests),
         "estimated_input_tokens": input_tokens,
@@ -493,7 +521,7 @@ def _estimate(config: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[d
         "estimated_input_usd": float(input_tokens * price_in / _MILLION),
         "estimated_usd_upper_bound": float(total),
         "usd_per_mtok": {"input": str(price_in), "output": str(price_out)},
-        "price_source": "configuration" if "usd_per_mtok" in config else f"list price checked {PRICES_CHECKED}",
+        "price_source": price_source,
     }, total
 
 
