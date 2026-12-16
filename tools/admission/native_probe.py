@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import codex_status
+import probe_common
 import subscription_status
 from probe_common import (
     MAX_BYTES,
@@ -238,6 +239,9 @@ def main():
         path = Path(sys.argv[1])
         config = parse(path.read_bytes())
         identity = verified_runtime(config)
+        if __name__ == "__main__" and config["provider"] == "claude" and config["model"] == subscription_status.OPUS:
+            # One isolated pilot command. Keep OAuth pacing, refuse a 429 immediately.
+            probe_common._PROVIDER_429_BACKOFF_SECONDS = ()
         if len(sys.argv) == 3:
             if sys.argv[2] == "--inspect-codex":
                 if config["provider"] != "codex":

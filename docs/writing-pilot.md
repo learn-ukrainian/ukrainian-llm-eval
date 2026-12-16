@@ -1,32 +1,21 @@
 # Writing pilot
 
-This is an offline acceptance path for 20 common prompts across four models.
+The pilot runs 20 common prompts across four models in fixture or study mode.
 It handles plain text separately from the exam, grading, research and Gemini
 Interactions paths. A private capsule contains the ledger and one sealed
 EvidenceStore attempt per sample. Keep its manifest, builder, fixture, raw
 records and scores out of Git.
 
-**Study execution is blocked.** The [native Opus 5.5 canary](admission.md#claude-opus-55-model-canary)
-checks the selected account and the exact `claude-opus-5-5` stream separately
-from the Opus quota. Only synthetic receipts have been tested. The CTO must
-verify that the native process supplies the same organization UUID before it
-can receive the probe prompt. A study plan can be frozen. Replay accepts only
-fixture plans and local synthetic replies.
-
-Before any study, the coordinator needs authenticated transport integration,
-independent review of the final pilot head and a live native check binding the
-exact model and account to an active subscription with paid fallback and
-extra usage disabled, plus proof of the installed CLI's turn, retry, tool and
-output controls. The coordinator must also supply independently verified
-account, authorization, exact counter, fee and tariff evidence, the reviewed
-builder landing and separate sealed checker receipt. The synthetic checks
-cannot establish provider behavior, eligibility, price or model quality.
+The fixture path uses local replies. Study mode requires an externally
+pinned private release and four fresh admissions. Only synthetic tests have
+run for this integration. They establish no provider behavior, eligibility,
+price, entitlement or model quality.
 
 ## Freeze and replay
 
 Use the installed evaluator in a private working directory. Pick a new
 capsule directory under an existing trusted parent. The command creates
-the capsule with mode 0700. Keep the externally reviewed manifest digest
+the fixture capsule with mode 0700. Keep the externally reviewed manifest digest
 and returned raw seal separately.
 
 ```sh
@@ -129,6 +118,118 @@ A valid usage receipt can reduce that hold to a conservative upper bound
 including the count fee maximum. Authoritative charges, usage bounds and
 unresolved reservations are reported separately. Zero recorded authoritative
 charges does not prove a provider charged zero.
+
+## Study release and first authentic preflight
+
+**No live evidence is bundled.** Only the CTO may authorize and run a
+preflight or study. The private launch runtime, the reviewed command code and
+the externally supplied release pin form the trust boundary. The evaluator
+cannot authenticate the owner of an arbitrary shell, establish the honesty
+of a probe or infer the account behind a key. Never derive the trusted pin
+from an untrusted release at launch. A fixture, model catalog, quota label,
+credential fingerprint or diagnostic summary cannot authorize a study.
+
+The first authentic check is the [Claude account and exact model
+check](admission.md#claude-opus-55-model-canary) through **normal V2
+admission**. Obtain separate permission for one minimal subscription turn
+before doing this. First establish the selected account and organization UUIDs
+independently, verify the installed runtime and its control evidence, and
+exclude configured API keys and extra usage. A status-only inspection can
+establish prerequisites. The model diagnostic itself consumes a turn and
+cannot substitute for V2 admission. Do not run both under a one-turn grant.
+
+The restricted process must report the selected first-party Max login and
+the same organization UUID at initialization, before it receives any prompt.
+An absent UUID or display name alone stops execution. The profile, native
+login, usage and exact model stream must agree. The fixed 64-token
+entitlement turn has denominator zero. The study never issues it, including
+on restart. If the installed CLI cannot attest the UUID or enforce the
+controls, keep this route closed. There is no substitute route.
+
+### Private inputs
+
+1. Obtain independent review of the final code, the builder landing and
+   separate sealed checker receipt. Retain the approved prompt bytes, rubric
+   and provenance. Assemble the four trusted [admission command
+   specs](admission.md#command-contract) privately. Pin the reviewed scripts,
+   runtime files, locks, evidence and support files. For Claude declare the
+   normal three-element native probe command, including the reviewed
+   configuration, with `subscription_status.py` as a dependency. Allow time
+   for paced status reads and the restricted child within the command limit.
+2. Use the same private launch credentials for preflight and execution.
+   Both Responses models use `OPENAI_API_KEY`, Google uses `GOOGLE_API_KEY`
+   with no second Gemini key, and the native probe uses the selected login
+   and explicit `ADMISSION_BEARER_TOKEN` for status. Declare the corresponding
+   name in each command. For Claude include `HOME`, `USER` and the selected
+   `CLAUDE_CONFIG_DIR` if configured. Only the allowlisted native context and
+   fixed controls reach the CLI. Keep values out of files, arguments and logs.
+3. Paid probes must obtain authenticated, immutable provider account
+   identity for **that exact credential**, current entitlement and credit,
+   pricing and capability. The package supplies no private paid-account
+   collector. If the trusted source cannot correlate the credential to the
+   approved account, stop before authorization. Use admission V1 for paid
+   routes and V2 for Claude. Use the frozen upper tariff for the pricing
+   state, zero tool cost, and zero incremental subscription rates. Include
+   the reviewed complete-counter and maximum-fee evidence file as a declared
+   dependency or runtime lock matching `counter_evidence_sha256`.
+4. The route identifier is `digest([identity, account_sha256, credential_sha256])`.
+   Use the raw SHA-256 of the launch credential bytes for the last field.
+   The [operator record](admission.md#fresh-claims-and-authorization) binds
+   that route. V1 must cover the entire metered schedule for the model. V2
+   binds `digest(plan["spending_policy"])` and covers its largest cell.
+   Both include count fees. Credit and subscription grants forbid new spend
+   with a zero ceiling. Freeze `authorization_sha256` as the record digest.
+5. Freeze `auth_evidence_sha256` as the digest of an object containing
+   `admission_command_sha256` from `command_identity_sha256(command)` and
+   `pricing_evidence_sha256`, `entitlement_evidence_sha256` and
+   `capability_evidence_sha256` from the canonical admission states. Paid
+   billing repeats the pricing state digest. Capability uses high effort,
+   closed-book, `digest(identity)` as the tool policy, no tools, 8,000 input,
+   6,000 maximum output and a 180-second generation timeout. Native support
+   must cover the largest supplied input plus framing and initial history.
+6. Freeze the study with `plan-writing` and retain its independent pin.
+   Create its private capsule with mode 0700. For each explicitly approved
+   preflight the private controller uses the existing admission API as below.
+   The states map holds `pricing`, `entitlement` and `capability`. Preserve
+   all attempts, including refusals. Stop on any mismatch.
+
+```python
+params = writing.admission_parameters(
+    plan, model, command, credential_sha256, authorization, states
+)
+receipt, seal = admission.invoke_validated_admission(
+    **params, evidence_dir=root / "admissions"
+)
+```
+
+### Launch and verification
+
+After reviewing the four successful seals, the CTO supplies a private 0600
+release JSON with exactly `manifest_sha256`, a timezone-aware ISO
+`valid_until` and `routes`. Each exact model maps to its `command`,
+`credential_sha256`, `authorization`, and the admission seal's `attempt_id`
+and `final_sha256`. The trusted launch runtime independently pins the
+canonical release digest in `WRITING_RELEASE_SHA256`. Keep the release and
+command files outside the public package. Use only the study command for
+this mode.
+
+```sh
+ukrainian-llm-eval run-writing --manifest plan.json --manifest-sha256 "$PLAN_SHA" \
+  --builder builder.bin --root pilot --release release.json
+```
+
+Launch and resume require all four sealed, nonce-bound observations within
+300 seconds of their requests. The earliest release or entitlement expiry
+limits every send. Expired proof requires CTO disposition. Never retry a
+canary or sample automatically. The writer checks subscription status before
+the first count and again for each turn. The pinned writer sibling uses
+the same isolated command snapshot and restricted stream as the probe.
+Only the writer receives sample text. HTTP uses one direct HTTPS POST per
+frozen body with no redirect or retry. A failed study attempt stops the
+invocation. A fresh authorized restart can continue with the unstarted suffix.
+Keep the admission store with the capsule for offline verification. Each
+sample seal links its release and admission. No secrets or network access
+are needed for `verify-writing`.
 
 ## Offline scoring custody
 

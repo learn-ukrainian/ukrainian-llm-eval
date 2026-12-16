@@ -1,18 +1,23 @@
-"""Private, sequential writing pilot. Only synthetic transports are admitted here."""
+"""Private, sequential writing pilot. Offline replay or externally released study."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 import unicodedata
 from collections import Counter
 from copy import deepcopy
+from datetime import UTC, datetime
 from pathlib import Path
 
+from . import admission, admission_command
 from . import writing_http as wire
+from .adapters import _strict_json_loads
+from .benchmark_manifest import USAGE_BOUND_SPENDING_POLICY_SCHEMA
 from .core import ExamError, canonical, digest
-from .evidence import EvidenceStore, _check_dir
+from .evidence import EvidenceStore, _check_dir, _read_private_file
 from .request_budget import INPUT_SEMANTICS, SERIALIZER, _ceil_cost, _positive, _positive_or_zero, _sha
 from .scheduling import _lock
 from .spending_ledger import SharedSpendingLedger, SpendingCapExceeded
@@ -20,6 +25,15 @@ from .spending_ledger import SharedSpendingLedger, SpendingCapExceeded
 SCHEMA = "ukrainian-llm-eval.writing.v1"
 CAP = 25_000_000
 LEDGER_POLICY = {"ledger_id": "writing-pilot", "cap_micro_usd": CAP, "gross_cap_micro_usd": CAP}
+SPENDING_POLICY = {
+    "schema": USAGE_BOUND_SPENDING_POLICY_SCHEMA,
+    "mode": "sequential_shared_cap",
+    "ledger_id": LEDGER_POLICY["ledger_id"],
+    "authorized_cap_micro_usd": CAP,
+    "reservation_scope": "whole_segment_before_first_request",
+    "settlement": "authoritative_account_charge_or_conservative_final_usage_upper_bound",
+    "cap_stop": "not_executed_budget",
+}
 MIX = {"word": 8, "sentence": 8, "story": 4}
 PENDING = "pending_independent_blind_scoring"
 
@@ -178,6 +192,7 @@ def freeze(specification, builder: bytes, root: Path):
         "serializer": SERIALIZER,
         "max_input_tokens": wire.MAX_INPUT,
         "ledger": dict(LEDGER_POLICY),
+        **({"spending_policy": dict(SPENDING_POLICY)} if spec["mode"] == "study" else {}),
         "standard_micro_usd": standard,
         "counter_max_micro_usd": fees,
         "maximum_micro_usd": maximum,
@@ -193,6 +208,175 @@ def _validate(manifest, pin, builder, root, *, offline_copy=False):
         expected["root_sha256"] = _sha(manifest.get("root_sha256"), "original root")
     _require(digest(expected) == pin, "writing manifest, root or implementation drift")
     return expected
+
+
+def admission_parameters(plan, model, command, credential_sha256, authorization, states):
+    """Build the existing controller arguments for one independently authorized preflight.
+
+    This does no I/O with providers. The private controller owns invoking the
+    preflight and pinning its final seal. Study execution never repeats it.
+    """
+    _require(plan["specification"]["mode"] == "study", "fixture cannot authorize admission")
+    frozen = plan["specification"]["routes"][model]
+    account = frozen["account_sha256"]
+    route_id = digest([wire.identity(model), account, _sha(credential_sha256, "credential")])
+    command_id = admission_command.command_identity_sha256(command)
+    _require(
+        wire.KEYS[model] in command["env_names"] and _hash(wire.credential(model).encode()) == credential_sha256,
+        "credential not bound to admission",
+    )
+    if model == wire.OPUS:
+        wire._native_command(command)
+    _fields(states, "pricing entitlement capability")
+    evidence = {name + "_evidence_sha256": digest(state) for name, state in states.items()}
+    evidence["admission_command_sha256"] = command_id
+    _require(digest(evidence) == frozen["auth_evidence_sha256"], "unapproved admission source or state")
+    _require(states["entitlement"]["account_sha256"] == account, "admission account mismatch")
+    billing = frozen["billing"]
+    rates = billing.get("upper", {"input": 0, "output": 0})
+    if model != wire.OPUS:
+        _require(evidence["pricing_evidence_sha256"] == billing["pricing_evidence_sha256"], "tariff drift")
+        _require(
+            any(
+                f["role"] in ("dependency", "runtime_lock") and f["byte_sha256"] == billing["counter_evidence_sha256"]
+                for f in command["declared_files"]
+            ),
+            "missing reviewed counter and fee evidence",
+        )
+    route = {
+        **evidence,
+        "route_sha256": route_id,
+        "conditions": ["closed-book"],
+        "operator_authorization_sha256": frozen["authorization_sha256"],
+        "billing": {
+            "kind": billing["kind"],
+            "max_total_input_tokens": wire.MAX_INPUT,
+            "max_total_output_tokens": max(wire.LIMITS.values()),
+            "tool_round_micro_usd": 0,
+            "input_micro_usd_per_million_tokens": rates["input"],
+            "output_micro_usd_per_million_tokens": rates["output"],
+        },
+    }
+    schema, ceiling = admission._operator_authorization(authorization, route)
+    _require(digest(authorization) == route["operator_authorization_sha256"], "unapproved operator authorization")
+    costs = [cell["maximum_micro_usd"] for cell in plan["cells"] if cell["model"] == model]
+    metered = billing["kind"] == "metered"
+    amount = sum(costs)
+    if schema == admission.SEQUENTIAL_OPERATOR_AUTHORIZATION_SCHEMA:
+        _require(authorization["spending_policy_sha256"] == digest(plan["spending_policy"]), "wrong spending policy")
+        amount = max(costs)
+    _require(
+        authorization["allow_paid"] is metered
+        and (authorization[ceiling] >= amount if metered else authorization[ceiling] == 0),
+        "insufficient or incompatible operator authorization",
+    )
+    config = {
+        "model": model,
+        "effort": "high",
+        "max_output_tokens": max(wire.LIMITS.values()),
+        "max_tool_calls": 0,
+        "timeout_seconds": wire.TIMEOUT,
+    }
+    pin = digest(plan)
+    request = admission.build_admission_request(
+        route,
+        config,
+        "closed-book",
+        composite_sha256=pin,
+        tool_policy_sha256=digest(wire.identity(model)),
+        input_utf8_bytes=max(len(p["input"].encode()) for p in plan["specification"]["prompts"]),
+    )
+    return {
+        "spec": command,
+        "request": request,
+        "route": route,
+        "config": config,
+        "execution_binding": {"manifest_sha256": pin, "model": model},
+        "reserved_micro_usd": max(costs),
+        "remaining_ceiling_micro_usd": CAP,
+        "operator_authorization": authorization,
+        "max_age_seconds": 300,
+    }
+
+
+def _preflight(store, link, pin, model, route):
+    item = store.verify(link["attempt_id"])
+    _require(
+        item["complete"]
+        and item["terminal_status"] == "completed"
+        and item["denominator"] == 0
+        and item["final_sha256"] == link["final_sha256"],
+        "missing or changed admission receipt",
+    )
+    _, records, _ = store._read_verified_attempt(link["attempt_id"])
+    _require(
+        [r["kind"] for r in records[1:]] == ["admission_request", "admission_process", "admission_result"]
+        and records[-1]["record_sha256"] == item["last_event_sha256"],
+        "unverified admission transcript",
+    )
+    request, process, result = [record["payload"] for record in records[1:]]
+    receipt = item["result"]
+    _require(
+        process["status"] == "success"
+        and process["command_identity_sha256"] == item["metadata"]["command_sha256"]
+        and receipt["schema"] == "ukrainian-llm-eval.admission-receipt.v1"
+        and receipt["account_sha256"] == route["account_sha256"]
+        and receipt["operator_authorization_sha256"] == route["authorization_sha256"]
+        and receipt["composite_sha256"] == pin
+        and receipt["result_sha256"] == digest(result)
+        and request["model"] == model
+        and request["composite_sha256"] == pin
+        and result["schema"]
+        == (admission.LIVE_SUBSCRIPTION_RESULT_SCHEMA if model == wire.OPUS else admission.RESULT_SCHEMA),
+        "unbound writing admission",
+    )
+    return item, request, result
+
+
+def _release(plan, pin, root, path):
+    """Validate all four sealed admissions before even starting native status."""
+    trusted = _sha(os.environ.get("WRITING_RELEASE_SHA256"), "external release")
+    release = _strict_json_loads(_read_private_file(path, "writing release").decode())
+    _fields(release, "manifest_sha256 valid_until routes")
+    _require(digest(release) == trusted and release["manifest_sha256"] == pin, "unapproved writing release")
+    deadline = admission._time(release["valid_until"])
+    _require(deadline > datetime.now(UTC), "expired writing release")
+    _fields(release["routes"], " ".join(wire.MODELS))
+    _check_dir(root / "admissions", "writing admissions")
+    store = EvidenceStore(root / "admissions")
+    links = {}
+    for model, frozen in plan["specification"]["routes"].items():
+        entry = release["routes"][model]
+        _fields(entry, "command credential_sha256 authorization attempt_id final_sha256")
+        item, request, result = _preflight(store, entry, pin, model, frozen)
+        states = {field: result[field]["state"] for field in ("pricing", "entitlement", "capability")}
+        params = admission_parameters(
+            plan, model, entry["command"], entry["credential_sha256"], entry["authorization"], states
+        )
+        expected = params["request"]
+        for field in ("route_sha256", "condition", "requirements", "effort", "model", "composite_sha256"):
+            _require(digest(request[field]) == digest(expected[field]), "preflight requirements drift")
+        admission.verify_admission_evidence(
+            item, params["execution_binding"], params["route"], pin, params["reserved_micro_usd"]
+        )
+        receipt = admission.validate_admission_result(
+            result, request, **{k: v for k, v in params.items() if k not in ("spec", "execution_binding", "request")}
+        )
+        _require(digest(receipt) == digest(item["result"]), "admission receipt drift")
+        if frozen["billing"]["kind"] == "existing_credit":
+            _require(
+                receipt["credit_available_micro_usd"] >= frozen["billing"]["credit_available_micro_usd"],
+                "verified credit below frozen budget",
+            )
+        expiry = states["entitlement"]["valid_until"]
+        if expiry is not None:
+            deadline = min(deadline, admission._time(expiry))
+        links[model] = {
+            "release_sha256": trusted,
+            "attempt_id": item["attempt_id"],
+            "final_sha256": item["final_sha256"],
+        }
+    return wire.StudyTransport(plan, release, deadline), links
 
 
 def _metadata(plan, pin, cell):
@@ -263,6 +447,8 @@ def _outcome(metadata, events, reason):
     raw = base64.b64decode(events["raw_response"], validate=True)
     try:
         answer = wire.answer(model, raw, commitment.get("input_tokens"), cell["max_combined_output_tokens"])
+        if metadata["mode"] == "study":
+            _require(answer["input_tokens"] <= wire.MAX_INPUT, "excessive study input")
     except ValueError:
         if reason == "response_rejected":
             return result
@@ -306,6 +492,7 @@ def _execute(store, ledger, metadata, transport):
     def finish(reason):
         receipt = attempt.finalize(_outcome(metadata, events, reason), status=_terminal(reason))
         _settle(ledger, receipt)
+        return reason
 
     # A single indivisible hold covers both the count and the maximum generation.
     # No counter, including a nominally free counter, runs before it commits.
@@ -361,6 +548,11 @@ def _execute(store, ledger, metadata, transport):
         return finish("timeout")
     except OSError:
         return finish("transport")
+    except ExamError:
+        if metadata["mode"] != "study":
+            raise
+        # A release or credential can change after counting. Preserve the hold.
+        return finish("request_drift")
     try:
         result = _outcome(metadata, events, None)
     except ValueError:
@@ -375,10 +567,22 @@ def _history(store, ledger, plan, pin, *, recover):
         set(attempts) == {c["attempt_id"] for c in cells[: len(attempts)]},
         "missing, foreign or out-of-sequence writing attempt",
     )
+    admissions = {}
     for cell in cells[: len(attempts)]:
         key = cell["attempt_id"]
         item = attempts[key]
         metadata = _metadata(plan, pin, cell)
+        if metadata["mode"] == "study":
+            link = item["metadata"].get("admission")
+            _fields(link, "attempt_id final_sha256 release_sha256")
+            _sha(link["release_sha256"], "release")
+            model = cell["model"]
+            if admissions.get(model) != link:
+                directory = store.root.parent / "admissions"
+                _check_dir(directory, "writing admissions")
+                _preflight(EvidenceStore(directory), link, pin, model, metadata["route"])
+                admissions[model] = link
+            metadata["admission"] = link
         _require(
             digest(item["metadata"]) == digest(metadata) and item["denominator"] == 1, "writing attempt custody drift"
         )
@@ -533,17 +737,23 @@ def _report(plan, pin, attempts, ledger, scores=None, scores_sha256=None):
     }
 
 
-def run(manifest, pin, builder, root, *, fixture=None):
+def run(manifest, pin, builder, root, *, fixture=None, release=None):
     """Run or resume exactly the unstarted suffix of the frozen pilot."""
     plan = _validate(manifest, pin, builder, root)
-    _require(
-        plan["specification"]["mode"] == "fixture" and fixture is not None,
-        "study disabled: no exact Claude b Opus 5.5 native entitlement probe",
-    )
-    transport = FixtureTransport(plan, fixture)
-    root.mkdir(mode=0o700, exist_ok=True)
+    study = plan["specification"]["mode"] == "study"
+    if study:
+        _require(fixture is None and release is not None, "study requires private authorization and entitlement")
+    else:
+        _require(fixture is not None and release is None, "offline fixture required")
+        transport = FixtureTransport(plan, fixture)
+        root.mkdir(mode=0o700, exist_ok=True)
     _check_dir(root, "writing capsule")
     with _lock(root):
+        if study:
+            try:
+                transport, links = _release(plan, pin, root, release)
+            except (KeyError, TypeError, AttributeError, IndexError, OverflowError) as exc:
+                raise ExamError("invalid private writing release") from exc
         store = EvidenceStore(root / "evidence")
         path = root.resolve() / "spending.sqlite3"
         if store.list_attempts():
@@ -552,8 +762,16 @@ def run(manifest, pin, builder, root, *, fixture=None):
         attempts = _history(store, ledger, plan, pin, recover=True)
         remaining = plan["cells"][len(attempts) :]
         _capacity(ledger, plan, remaining)
+        if study and remaining:
+            transport.check_native()
         for cell in remaining:
-            _execute(store, ledger, _metadata(plan, pin, cell), transport)
+            metadata = _metadata(plan, pin, cell)
+            if study:
+                transport.check()
+                metadata["admission"] = links[cell["model"]]
+            failure = _execute(store, ledger, metadata, transport)
+            if study and failure:
+                raise ExamError("writing study stopped after failed attempt")
         return _report(plan, pin, _history(store, ledger, plan, pin, recover=False), ledger)
 
 

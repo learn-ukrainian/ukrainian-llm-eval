@@ -3,14 +3,18 @@
 import base64
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from test_native_admission_probes import PROBES, opus_stream, opus_values
 from test_writing_http import raw, response
 
-from ukrainian_llm_eval import writing
+from ukrainian_llm_eval import __main__, admission, admission_command, writing
 from ukrainian_llm_eval import writing_http as wire
 from ukrainian_llm_eval.core import digest, read_json, write_private_json
 from ukrainian_llm_eval.evidence import EvidenceStore
@@ -440,3 +444,474 @@ def test_sealed_response_survives_exit_before_settlement_and_relocated_copy_cann
     assert writing.verify(*copied, raw_seal_sha256=report["raw_seal_sha256"]) == report
     with pytest.raises(ValueError, match="drift"):
         writing.run(*copied, fixture=tape(plan))
+
+
+def _file_sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _native_fixture(directory, states):
+    """The snapshot uses the real probe, stream parser and writer, with local status and CLI doubles."""
+    auth, profile, usage = opus_values()
+    auth.update(apiProvider="firstParty")
+    child = {
+        "email": auth["email"],
+        "organization": auth["orgId"],
+        "subscriptionType": "Claude Max",
+        "apiProvider": "firstParty",
+    }
+    events = opus_stream()
+    events[-1]["usage"].update(input_tokens=42, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    binary = directory / "synthetic-claude"
+    binary.write_text(
+        f"#!{sys.executable}\nauth={auth!r}\nchild={child!r}\nevents={events!r}\n"
+        + """
+import json, os, sys
+from pathlib import Path
+root = Path(__file__).parent
+assert not {"OPENAI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "ADMISSION_BEARER_TOKEN"} & os.environ.keys()
+if sys.argv[1:] == ["auth", "status", "--json"]:
+    if (root / "wrong-login").exists():
+        auth["orgId"] = "wrong"
+    print(json.dumps(auth))
+    sys.exit(0)
+assert os.environ["ANTHROPIC_MAX_RETRIES"] == "0" and "--fallback-model" not in sys.argv
+init = json.loads(input())
+print(json.dumps({"type":"control_response","response":{"subtype":"success",
+    "request_id":init["request_id"],"response":{"account":child}}}), flush=True)
+message = json.loads(input())
+text = message["message"]["content"]
+with (root / "turns").open("a") as f:
+    print(os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], text, file=f)
+if (root / "wrong-model").exists():
+    events[1]["message"]["model"] = "other"
+for event in events:
+    print(json.dumps(dict(event, session_id=message["session_id"])))
+"""
+    )
+    binary.chmod(0o700)
+    common = directory / "probe_common.py"
+    common.write_text(
+        (PROBES / common.name).read_text()
+        + f"""
+def provider_json(url, token, **kwargs):
+    assert _PROVIDER_429_BACKOFF_SECONDS == ()
+    assert token == "fake-claude"
+    return {{"profile":{profile!r},"usage":{usage!r}}}[url.rsplit("/", 1)[1]]
+def provider_pace_after_admission():
+    pass
+"""
+    )
+    runtime_files = [{"path": str(binary), "byte_sha256": _file_sha(binary)}]
+    support = {
+        "provider": "claude",
+        "model": wire.OPUS,
+        "effort": "high",
+        "conditions": ["closed-book"],
+        "runtime_files_sha256": digest(runtime_files),
+        "capability_sha256": digest(states["capability"]),
+        "pricing_sha256": digest(states["pricing"]),
+        "framing_tokens": 10,
+        "initial_history_tokens": 0,
+        "context_window_tokens": 14000,
+        "input_capacity_basis": "combined_window",
+        "output_headroom_tokens": 6000,
+        "artifacts": [{"name": common.name, "byte_sha256": _file_sha(common)}],
+        **{
+            key: True
+            for key in (
+                "current_subscription_endpoint_verified",
+                "all_additional_charge_paths_excluded",
+                "api_credentials_excluded",
+                "native_control_enforcement_verified",
+                "capacity_source_verified",
+                "byte_token_upper_bound_verified",
+                "initial_history_verified",
+                "output_headroom_verified",
+            )
+        },
+    }
+    config = {
+        **states,
+        "support": support,
+        "binary": str(binary),
+        "runtime_files": runtime_files,
+        "provider": "claude",
+        "model": wire.OPUS,
+        "effort": "high",
+    }
+    return config, [
+        common,
+        *(PROBES / name for name in ("subscription_status.py", "codex_status.py", "native_agy_status.py")),
+    ]
+
+
+def _paid_fixture(directory):
+    probe = directory / "fake_paid.py"
+    if not probe.exists():
+        probe.write_text("""
+import datetime, hashlib, json, os, sys
+r = json.load(sys.stdin)
+s = json.load(open(sys.argv[1]))
+assert hashlib.sha256(os.environ[s["env"]].encode()).hexdigest() == s["credential_sha256"]
+def record(name, **obs):
+    state = s[name]
+    raw = json.dumps(state, sort_keys=True, separators=(",",":")).encode()
+    return dict(state=state, state_sha256=hashlib.sha256(raw).hexdigest(), observed=obs)
+cost = s["pricing"]["input_micro_usd_per_million_tokens"] * 8 // 1000
+cost += s["pricing"]["output_micro_usd_per_million_tokens"] * 6 // 1000
+print(json.dumps(dict(schema="ukrainian-llm-eval.admission-result.v1",
+    nonce=r["nonce"], request_sha256=r["request_sha256"],
+    observed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    entitlement=record("entitlement", eligible=True, credit_available_micro_usd=s["credit"]),
+    pricing=record("pricing", conservative_segment_cost_micro_usd=cost,
+                   incremental_segment_cost_micro_usd=0 if s["credit"] else cost),
+    capability=record("capability", healthy=True, input_fits=True, required_input_tokens=42))))
+""")
+    return probe
+
+
+@pytest.fixture
+def study(tmp_path, monkeypatch, capsys):
+    """Synthetic private controller. The actual CLI has no fixture escape hatch for study."""
+    root = tmp_path / "pilot"
+    root.mkdir(mode=0o700)
+    monkeypatch.setattr(
+        os,
+        "environ",
+        {
+            "HOME": str(tmp_path),
+            "USER": "fake",
+            "OPENAI_API_KEY": "fake-openai",
+            "GOOGLE_API_KEY": "fake-google",
+            "ADMISSION_BEARER_TOKEN": "fake-claude",
+        },
+    )
+    executable = tmp_path / "runtime"
+    shutil.copyfile(sys.executable, executable)
+    executable.chmod(0o700)
+    spec = dict(specification(), mode="study")
+    expiry = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    entries, frozen = {}, {}
+    for model, route in spec["routes"].items():
+        native = model == wire.OPUS
+        if native:
+            _, profile, _ = opus_values()
+            route["account_sha256"] = digest(
+                {
+                    "provider": "anthropic-claude",
+                    "account_id": profile["account"]["uuid"],
+                    "organization_id": profile["organization"]["uuid"],
+                }
+            )
+        billing = route["billing"]
+        if not native:
+            billing["counter_max_micro_usd"] = 5
+        env = wire.KEYS[model]
+        key_sha = hashlib.sha256(os.environ[env].encode()).hexdigest()
+        route_id = digest([wire.identity(model), route["account_sha256"], key_sha])
+        metered = billing["kind"] == "metered"
+        rates = billing.get("upper", {"input": 0, "output": 0})
+        states = {
+            "entitlement": {
+                "route_sha256": route_id,
+                "account_sha256": route["account_sha256"],
+                "billing_kind": billing["kind"],
+                "zero_incremental": not metered,
+                "valid_until": None if native else expiry,
+            },
+            "capability": {
+                "route_sha256": route_id,
+                "model": model,
+                "effort": "high",
+                "context_input_tokens": 8000,
+                "max_output_tokens": 6000,
+                "max_tool_calls": 0,
+                "timeout_seconds": wire.TIMEOUT,
+                "tool_policy_sha256": digest(wire.identity(model)),
+            },
+            "pricing": {
+                "route_sha256": route_id,
+                "currency": "USD",
+                "tool_round_micro_usd": 0,
+                "input_micro_usd_per_million_tokens": rates["input"],
+                "output_micro_usd_per_million_tokens": rates["output"],
+            },
+        }
+        if native:
+            states["entitlement"]["verification"] = "live_subscription"
+            config, dependencies = _native_fixture(tmp_path, states)
+            script = PROBES / "native_probe.py"
+        else:
+            billing["pricing_evidence_sha256"] = digest(states["pricing"])
+            counter = tmp_path / (model + ".counter")
+            counter.write_text("synthetic fee and count evidence for " + model)
+            billing["counter_evidence_sha256"] = _file_sha(counter)
+            script, dependencies = _paid_fixture(tmp_path), [counter]
+            config = dict(states, env=env, credential_sha256=key_sha, credit=billing["credit_available_micro_usd"])
+        path = tmp_path / (model + ".json")
+        write_private_json(path, config)
+        files = [(executable, "executable"), (script, "script"), (path, "runtime_lock")]
+        files.extend((dep, "dependency") for dep in dependencies)
+        command = {
+            "schema": admission_command.COMMAND_SPEC_SCHEMA,
+            "runtime": "python-script-v1",
+            "argv": [str(executable), str(script), str(path)],
+            "declared_files": [{"path": str(p), "byte_sha256": _file_sha(p), "role": role} for p, role in files],
+            "env_names": [env, "USER", "HOME"] if native else [env],
+            "timeout_seconds": 30,
+            "stdin_max_bytes": 100000,
+            "stdout_max_bytes": 100000,
+            "stderr_max_bytes": 100000,
+        }
+        grant = {
+            "schema": admission.LEGACY_OPERATOR_AUTHORIZATION_SCHEMA,
+            "route_sha256": route_id,
+            "allow_paid": metered,
+            "max_new_spend_micro_usd": writing.CAP if metered else 0,
+        }
+        if model == wire.ASTRA:
+            grant = {
+                "schema": admission.SEQUENTIAL_OPERATOR_AUTHORIZATION_SCHEMA,
+                "route_sha256": route_id,
+                "allow_paid": True,
+                "max_segment_new_spend_micro_usd": 488_005,
+                "spending_policy_sha256": digest(writing.SPENDING_POLICY),
+            }
+        route["authorization_sha256"] = digest(grant)
+        route["auth_evidence_sha256"] = digest(
+            {
+                "admission_command_sha256": admission_command.command_identity_sha256(command),
+                **{name + "_evidence_sha256": digest(value) for name, value in states.items()},
+            }
+        )
+        entries[model] = {"command": command, "credential_sha256": key_sha, "authorization": grant}
+        frozen[model] = states
+
+    plan, pin, _, _ = inputs(root, spec)
+    (tmp_path / "builder").write_bytes(BUILDER)
+    write_private_json(tmp_path / "plan", plan)
+    for model, entry in entries.items():
+        params = writing.admission_parameters(plan, model, **entry, states=frozen[model])
+        _, seal = admission.invoke_validated_admission(**params, evidence_dir=root / "admissions")
+        entry.update(attempt_id=seal["attempt_id"], final_sha256=seal["final_sha256"])
+    release = {"manifest_sha256": pin, "routes": entries, "valid_until": expiry}
+
+    def invoke(approval=release, status=2, *, repin=True):
+        if repin:
+            os.environ["WRITING_RELEASE_SHA256"] = digest(approval)
+        path = tmp_path / digest(approval)
+        if not path.exists():
+            write_private_json(path, approval)
+        argv = [
+            "eval",
+            "run-writing",
+            "--manifest",
+            str(tmp_path / "plan"),
+            "--manifest-sha256",
+            pin,
+            "--root",
+            str(root),
+            "--builder",
+            str(tmp_path / "builder"),
+            "--release",
+            str(path),
+        ]
+        monkeypatch.setattr(sys, "argv", argv)
+        assert __main__.main() == status
+        output = capsys.readouterr()
+        assert not output.err and not any(s in output.out for s in ("synthetic", "fake-", "sample"))
+        return json.loads(output.out)
+
+    monkeypatch.setattr(wire.http.client, "HTTPSConnection", lambda *a, **k: pytest.fail("unexpected paid request"))
+    return plan, release, invoke
+
+
+def _record_paid(plan, root, monkeypatch, *, timeout=None):
+    """Observe actual HTTPS arguments and the full committed hold at each send."""
+    sent = []
+    cells = {
+        c[field]: c
+        for c in plan["cells"]
+        if c["model"] != wire.OPUS
+        for field in ("count_request_sha256", "request_sha256")
+    }
+
+    class Connection:
+        status = 200
+
+        def __init__(self, host, timeout):
+            assert timeout == wire.TIMEOUT
+            self.host = host
+
+        def request(self, method, path, body, headers):
+            sha = hashlib.sha256(body).hexdigest()
+            cell = cells[sha]
+            self.model = model = cell["model"]
+            self.count = sha == cell["count_request_sha256"]
+            route = plan["specification"]["routes"][model]
+            hold = ledger(root).get(cell["attempt_id"])
+            assert hold["state"] == "unresolved" and hold["maximum_micro_usd"] == cell["maximum_micro_usd"]
+            assert (
+                hold["account_sha256"] == route["account_sha256"] and hold["funding_kind"] == route["billing"]["kind"]
+            )
+            assert (
+                method == "POST"
+                and "https://" + self.host + path == route["identity"]["counter_endpoint" if self.count else "endpoint"]
+            )
+            if model == wire.NEON:
+                assert headers["x-goog-api-key"] == "fake-google" and "Authorization" not in headers
+            else:
+                assert headers["Authorization"] == "Bearer fake-openai" and "x-goog-api-key" not in headers
+            assert sha not in sent
+            sent.append(sha)
+            if sha == timeout:
+                raise TimeoutError("synthetic transport uncertainty")
+
+        def getresponse(self):
+            return self
+
+        def read(self, size):
+            if self.count:
+                return raw(
+                    {"totalTokens": 8000}
+                    if self.model == wire.NEON
+                    else {"object": "response.input_tokens", "input_tokens": 8000}
+                )
+            return raw(response(self.model))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(wire.http.client, "HTTPSConnection", Connection)
+    return sent
+
+
+def test_released_cli_uses_same_account_and_exact_bytes_for_all_80_cells_without_repeating_preflight(
+    study, tmp_path, monkeypatch
+):
+    plan, release, invoke = study
+    root = tmp_path / "pilot"
+    sent = _record_paid(plan, root, monkeypatch)
+    report = invoke(status=0)
+    assert report["mode"] == "study" and report["attempts"] == report["completed"] == 80
+    assert report["ledger"]["reservation_count"] == 60
+    assert report["ledger"]["usage_upper_bounds_micro_usd"] == 6_760_000 + 60 * 5
+    assert sent == [
+        c[key] for c in plan["cells"] if c["model"] != wire.OPUS for key in ("count_request_sha256", "request_sha256")
+    ]
+    assert (tmp_path / "turns").read_text().splitlines() == ["64 Reply only OK."] + [
+        f"{wire.LIMITS[p['kind']]} {p['input']}" for p in plan["specification"]["prompts"]
+    ]
+    monkeypatch.setattr(os, "environ", {})
+    assert writing.verify(plan, digest(plan), BUILDER, root, raw_seal_sha256=report["raw_seal_sha256"]) == report
+    attempt = release["routes"][wire.OPUS]["attempt_id"]
+    path = root / "admissions" / "attempts" / attempt / "final.json"
+    path.write_bytes(path.read_bytes().replace(b"completed", b"interrupted"))
+    with pytest.raises(ValueError):
+        writing.verify(plan, digest(plan), BUILDER, root)
+
+
+def test_missing_expired_unpinned_or_swapped_release_starts_no_study_transport(study, tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    plan, release, invoke = study
+    monkeypatch.setattr(admission_command, "invoke_admission", lambda *a: pytest.fail("unexpected native command"))
+    invoke(repin=False)
+    invoke({})
+    invoke(dict(release, valid_until=datetime.now(UTC).isoformat()))
+    invoke(dict(release, manifest_sha256="0" * 64))
+    invoke(repin=False)
+    invoke(tape(plan))
+    with monkeypatch.context() as patch:
+
+        class LateClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(minutes=6)
+
+        patch.setattr(admission, "datetime", LateClock)
+        invoke()
+    for model in wire.MODELS:
+        other = deepcopy(release)
+        other["routes"][model]["authorization"]["route_sha256"] = "0" * 64
+        invoke(other)
+        other = deepcopy(release)
+        other["routes"][model]["final_sha256"] = "0" * 64
+        invoke(other)
+        with monkeypatch.context() as patch:
+            patch.setenv(wire.KEYS[model], "other-account")
+            invoke()
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, "configured")
+            invoke()
+    assert not (tmp_path / "pilot" / "evidence").exists()
+
+
+def test_authenticated_preflight_requires_grants_covering_full_route_or_largest_cell_including_fees(study, tmp_path):
+    plan, release, _ = study
+    for model, ceiling, amount in (
+        (wire.SOL, "max_new_spend_micro_usd", 880_000),
+        (wire.ASTRA, "max_segment_new_spend_micro_usd", 488_000),
+    ):
+        entry = release["routes"][model]
+        grant = entry["authorization"].copy()
+        grant[ceiling] = amount
+        route = plan["specification"]["routes"][model]
+        route["authorization_sha256"] = digest(grant)
+        config = read_json(tmp_path / (model + ".json"))
+        states = {field: config[field] for field in ("pricing", "capability", "entitlement")}
+        with pytest.raises(ValueError, match="insufficient"):
+            writing.admission_parameters(plan, model, entry["command"], entry["credential_sha256"], grant, states)
+        route["billing"]["counter_evidence_sha256"] = "0" * 64
+        with pytest.raises(ValueError, match="counter and fee"):
+            writing.admission_parameters(plan, model, entry["command"], entry["credential_sha256"], grant, states)
+
+
+def test_native_login_drift_before_schedule_and_model_drift_during_turn_stop_the_study(study, tmp_path, monkeypatch):
+    plan, _, invoke = study
+    (tmp_path / "wrong-login").touch()
+    invoke()
+    assert (tmp_path / "turns").read_text().splitlines() == ["64 Reply only OK."]
+    (tmp_path / "wrong-login").unlink()
+    (tmp_path / "wrong-model").touch()
+    sent = _record_paid(plan, tmp_path / "pilot", monkeypatch)
+    invoke()
+    assert len(sent) == 6 and len((tmp_path / "turns").read_text().splitlines()) == 2
+    attempts = EvidenceStore(tmp_path / "pilot" / "evidence").verify_all()
+    assert len(attempts) == 4 and attempts[plan["cells"][3]["attempt_id"]]["terminal_status"] == "failed"
+
+
+def test_uncertain_credit_generation_remains_reserved_and_is_never_retried_on_restart(study, tmp_path, monkeypatch):
+    plan, _, invoke = study
+    root = tmp_path / "pilot"
+    credit = plan["cells"][2]
+    sent = _record_paid(plan, root, monkeypatch, timeout=credit["request_sha256"])
+    invoke()
+    assert len(sent) == 6 and credit["model"] == wire.NEON
+    assert ledger(root).snapshot()["unresolved_gross_micro_usd"] == credit["maximum_micro_usd"]
+    report = invoke()
+    assert len(sent) == 120 and report["failed"] == 1
+    assert report["ledger"]["unresolved_gross_micro_usd"] == credit["maximum_micro_usd"]
+    assert writing.verify(plan, digest(plan), BUILDER, root) == report
+
+
+def test_key_rotation_after_count_seals_failure_and_blocks_generation(study, tmp_path, monkeypatch):
+    plan, _, invoke = study
+    root = tmp_path / "pilot"
+    first = plan["cells"][0]
+    sent = _record_paid(plan, root, monkeypatch)
+    send = wire._post
+
+    def rotate(request, key):
+        raw_count = send(request, key)
+        os.environ[wire.KEYS[wire.SOL]] = "rotated"
+        return raw_count
+
+    monkeypatch.setattr(wire, "_post", rotate)
+    invoke()
+    assert sent == [first["count_request_sha256"]]
+    result = EvidenceStore(root / "evidence").verify(first["attempt_id"])
+    assert result["complete"] and result["result"]["failure"] == "request_drift"
+    assert ledger(root).snapshot()["unresolved_gross_micro_usd"] == first["maximum_micro_usd"]

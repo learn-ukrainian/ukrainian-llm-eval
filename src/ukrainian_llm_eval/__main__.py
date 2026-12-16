@@ -50,11 +50,11 @@ def parser() -> argparse.ArgumentParser:
     commands = cli.add_subparsers(dest="command", required=True)
     for action, purpose in (
         ("plan", "Freeze 20 reviewed writing prompts and four routes"),
-        ("run", "Replay a sealed writing fixture sequentially"),
+        ("run", "Run a released writing study or replay an offline fixture"),
         ("verify", "Check writing evidence and optional independent scores"),
     ):
         command = commands.add_parser(
-            action + "-writing", help=purpose, description=purpose + ". Offline only. Study execution is disabled.",
+            action + "-writing", help=purpose, description=purpose + ".",
             formatter_class=argparse.RawDescriptionHelpFormatter,
             epilog="See docs/writing-pilot.md for the JSON contracts and examples.\n"
                    "Planning creates a private manifest. Replay writes a private ledger and attempt seals.\n"
@@ -68,7 +68,9 @@ def parser() -> argparse.ArgumentParser:
         else:
             command.add_argument("--manifest-sha256", required=True, help="Externally pinned canonical plan SHA-256")
         if action == "run":
-            command.add_argument("--fixture", type=Path, required=True, help="Offline JSON tape of synthetic wire replies")
+            source = command.add_mutually_exclusive_group(required=True)
+            source.add_argument("--fixture", type=Path, help="Offline JSON tape of synthetic wire replies")
+            source.add_argument("--release", type=Path, help="Private study release pinned by the launch runtime")
         if action == "verify":
             command.add_argument("--raw-seal-sha256", help="Optional trusted raw seal from replay, default recompute")
             command.add_argument("--scores", type=Path, help="Optional blind score JSON, default raw verification only")
@@ -375,7 +377,8 @@ def execute(args: argparse.Namespace) -> int:
             return 0
         inputs = (read_json(args.manifest), args.manifest_sha256, builder, args.root)
         if args.command == "run-writing":
-            report = writing.run(*inputs, fixture=read_json(args.fixture))
+            report = writing.run(*inputs, fixture=read_json(args.fixture) if args.fixture else None,
+                                 release=args.release)
         else:
             if (args.scores is None) != (args.scores_sha256 is None):
                 raise ExamError("supply scores and their trusted digest together")

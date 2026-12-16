@@ -136,6 +136,21 @@ def test_codex_does_not_substitute_model_or_effort():
 OPUS = "claude-opus-5-5"
 
 
+def opus_values():
+    auth, profile, usage = claude_values()
+    auth["orgId"] = profile["organization"]["uuid"] = "00000000-0000-4000-8000-000000000001"
+    profile["account"]["uuid"] = "00000000-0000-4000-8000-000000000002"
+    return auth, profile, usage
+
+
+@pytest.mark.parametrize("placeholder", ["display-name", "00000000-0000-0000-0000-000000000000"])
+def test_opus_matching_labels_cannot_replace_immutable_organization_uuid(placeholder):
+    auth, profile, usage = opus_values()
+    auth["orgId"] = profile["organization"]["uuid"] = placeholder
+    with pytest.raises(common.ProbeError, match="identity_mismatch"):
+        subscriptions.normalize_claude(auth, profile, usage, OPUS)
+
+
 def opus_stream():
     return [
         {"type": "system", "subtype": "init", "model": OPUS, "apiKeySource": "none",
@@ -152,7 +167,7 @@ def opus_stream():
 @pytest.fixture
 def opus_native(monkeypatch, tmp_path):
     """Only this fake executable receives argv/stdin. No provider or real home."""
-    auth, profile, usage = claude_values()
+    auth, profile, usage = opus_values()
     auth.update(apiProvider="firstParty", orgName="synthetic-name")
     identity = subscriptions.normalize_claude(auth, profile, usage, "claude-opus-5")
     cfg = config()

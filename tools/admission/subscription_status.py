@@ -1,10 +1,14 @@
 """Authenticated Claude and Antigravity status, without refresh or onboarding."""
 import math
 import os
+import sys
 import uuid
+from pathlib import Path
 
 import native_agy_status
+import probe_common
 from probe_common import (
+    MAX_BYTES,
     Process,
     available_percent,
     canonical,
@@ -16,7 +20,9 @@ from probe_common import (
     provider_json,
     provider_pace_after_admission,
     text,
+    timestamp,
     utcnow,
+    verified_runtime,
 )
 
 CLAUDE = "https://api.anthropic.com/api/oauth/"
@@ -72,6 +78,10 @@ def collect_claude(config, diagnostics=None):
 def _claude_status(config, env, diagnostics=None):
     token = bearer()
     auth = native_json([config["binary"], "auth", "status", "--json"], env)
+    if config.get("model") == OPUS and (
+        not isinstance(auth, dict) or auth.get("apiProvider") != "firstParty" or "apiKeySource" in auth
+    ):
+        fail("subscription_auth_required")
     profile = status_read("profile", CLAUDE + "profile", token, diagnostics)
     usage = status_read("usage", CLAUDE + "usage", token, diagnostics, headers={"anthropic-beta": "oauth-2025-04-20"})
     # Steady cadence across separate admission processes; avoid OAuth bursts.
@@ -79,7 +89,7 @@ def _claude_status(config, env, diagnostics=None):
     return auth, profile, usage, utcnow()
 
 
-def verify_claude(config):
+def _verified_login(config):
     env = _claude_env(config)
     auth, profile, usage, observed = _claude_status(config, env)
     identity = normalize_claude(auth, profile, usage, config["model"])
@@ -89,10 +99,14 @@ def verify_claude(config):
                 or entitlement.get("billing_kind") != "verified_subscription"
                 or entitlement.get("verification") != "live_subscription"):
             fail("entitlement_state_mismatch")
-        if auth.get("apiProvider") != "firstParty" or "apiKeySource" in auth:
-            fail("subscription_auth_required")
+    return auth, env, {"account_sha256": identity, "status_observed_at": observed}
+
+
+def verify_claude(config):
+    auth, env, observation = _verified_login(config)
+    if config["model"] == OPUS:
         _probe_opus(config, auth, env)
-    return {"account_sha256": identity, "status_observed_at": observed}
+    return observation
 
 
 def normalize_claude(auth, profile, usage, model):
@@ -116,6 +130,14 @@ def normalize_claude(auth, profile, usage, model):
         fail("model_quota_unknown")
     account_id = text(account.get("uuid"))
     org_id = text(organization.get("uuid"))
+    if model == OPUS:
+        for value in (account_id, org_id):
+            try:
+                identifier = uuid.UUID(value)
+            except ValueError:
+                fail("subscription_identity_mismatch")
+            if not identifier.int or str(identifier) != value.lower():
+                fail("subscription_identity_mismatch")
     # Exact same-account correlation, never a token digest or guessed identity.
     if auth.get("orgId") != org_id or auth.get("email") != account.get("email"):
         fail("subscription_identity_mismatch")
@@ -218,7 +240,7 @@ def _check_login(event, request_id, auth):
         fail("subscription_auth_required")
 
 
-def _check_result(event):
+def _check_result(event, limit):
     models = event.get("modelUsage")
     if (event.get("subtype") != "success" or event.get("is_error") is not False
             or not isinstance(event.get("result"), str) or not event["result"].strip()
@@ -234,14 +256,15 @@ def _check_result(event):
         fail("native_protocol_failed")
     output = usage.get("output_tokens")
     tools = usage.get("server_tool_use", {})
-    if (type(output) is not int or not 0 < output <= OPUS_PROBE_OUTPUT_TOKENS
+    if (type(output) is not int or not 0 < output <= limit
             or type(row.get("outputTokens")) is not int or row["outputTokens"] != output
             or not isinstance(tools, dict) or any(tools.values()) or row.get("webSearchRequests", 0) != 0):
         fail("native_protocol_failed")
 
 
-def _check_model(events, session):
-    initialized = assistant = terminal = False
+def _check_model(events, session, limit=OPUS_PROBE_OUTPUT_TOKENS):
+    initialized = assistant = False
+    terminal = None
     for event in events:
         if terminal or event.get("session_id") != session or event.get("model", OPUS) != OPUS:
             fail("native_protocol_failed")
@@ -273,38 +296,52 @@ def _check_model(events, session):
             assistant |= any(block["type"] == "text" and isinstance(block.get("text"), str)
                              and bool(block["text"].strip()) for block in blocks)
         elif kind == "result" and assistant:
-            _check_result(event)
-            terminal = True
+            _check_result(event, limit)
+            terminal = event
         else:
             fail("native_protocol_failed")
     if not terminal:
         fail("model_identity_unverified")
+    return terminal
 
 
 def _probe_opus(config, auth, env):
     """One fresh, tool-free turn. Never take model evidence from a saved receipt."""
+    _opus_turn(config, auth, env, "Reply only OK.", OPUS_PROBE_OUTPUT_TOKENS)
+
+
+def _opus_turn(config, auth, env, prompt, limit, *, controls_sha256=None, deadline=None):
     if config.get("effort") not in ("low", "medium", "high"):
         fail("unsupported_effort")
-    session = str(uuid.uuid4())
     settings = {"disableAllHooks": True, "claudeMdExcludes": ["**"],
                 "switchModelsOnFlag": False, "availableModels": [OPUS]}
     argv = [config["binary"], "-p", "--restricted", "--max-turns", "1", "--tools", "",
             "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--setting-sources", "", "--settings", canonical(settings).decode(), "--permission-mode", "dontAsk",
-            "--no-session-persistence", "--session-id", session, "--model", OPUS, "--effort", config["effort"],
+            "--no-session-persistence", "--session-id", "{session}", "--model", OPUS, "--effort", config["effort"],
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-    process = Process(argv, env=env, timeout=30)
+    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(limit)
+    if controls_sha256 is not None:
+        controls = {k: v for k, v in env.items() if k.startswith(("CLAUDE_CODE_", "ANTHROPIC_"))}
+        if digest([argv[1:], controls]) != controls_sha256:
+            fail("native_control_mismatch")
+    session = str(uuid.uuid4())
+    argv[argv.index("{session}")] = session
+    process = Process(argv, env=env, timeout=30 if deadline is None else 180)
     try:
         events = _events(process)
         request_id = str(uuid.uuid4())
         process.send({"type": "control_request", "request_id": request_id, "request": {"subtype": "initialize"}})
         _check_login(next(events, {}), request_id, auth)
+        if deadline is not None and timestamp(utcnow()) >= deadline:
+            fail("release_expired")
         process.send({"type": "user", "session_id": session, "parent_tool_use_id": None,
-                      "message": {"role": "user", "content": "Reply only OK."}})
+                      "message": {"role": "user", "content": prompt}})
         process.process.stdin.close()
-        _check_model(events, session)
+        terminal = _check_model(events, session, limit)
         if process.process.wait(timeout=1):
             fail("native_status_failed")
+        return terminal
     finally:
         process.close()
 
@@ -375,3 +412,47 @@ def normalize_agy(identity, status, quota, model, effort):
     if found != {"gemini-weekly", "gemini-5h"}:
         fail("model_quota_unknown")
     return digest({"provider": "google-antigravity", "issuer": "https://accounts.google.com", "subject": subject})
+
+
+def writing_turn(config, request):
+    """Separate writer entry point. Never send a sample to the admission script."""
+    if (set(request) != {"account_sha256", "valid_until", "sample"}
+            or config["provider"] != "claude" or config["model"] != OPUS or config["effort"] != "high"
+            or config["entitlement"]["account_sha256"] != request["account_sha256"]):
+        fail("writing_route_mismatch")
+    deadline = timestamp(request["valid_until"])
+    if timestamp(utcnow()) >= deadline:
+        fail("release_expired")
+    identity = verified_runtime(config)
+    auth, env, observation = _verified_login(config)
+    if verified_runtime(config) != identity or timestamp(utcnow()) >= deadline:
+        fail("writing_context_changed")
+    sample = request["sample"]
+    if sample is None:
+        return {"account_sha256": observation["account_sha256"], "model": OPUS}
+    if (set(sample) != {"input", "limit", "controls_sha256"} or type(sample["limit"]) is not int
+            or sample["limit"] not in (2000, 6000) or not isinstance(sample["input"], str)
+            or not sample["input"].strip() or len(sample["input"].encode()) >= 8000
+            or not isinstance(sample["controls_sha256"], str)):
+        fail("writing_sample_invalid")
+    terminal = _opus_turn(config, auth, env, sample["input"], sample["limit"],
+                          controls_sha256=sample["controls_sha256"], deadline=deadline)
+    if verified_runtime(config) != identity:
+        fail("runtime_identity_mismatch")
+    # Keep only answer and validated usage, never the control response or profile.
+    result = {k: terminal[k] for k in ("type", "subtype", "is_error", "num_turns", "result")}
+    result["modelUsage"] = {OPUS: {"outputTokens": terminal["modelUsage"][OPUS]["outputTokens"]}}
+    result["usage"] = {k: terminal["usage"][k] for k in (
+        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")}
+    return result
+
+
+if __name__ == "__main__":
+    # This isolated writer process makes one attempt even for a status 429.
+    probe_common._PROVIDER_429_BACKOFF_SECONDS = ()
+    try:
+        config = parse(Path(sys.argv[1]).read_bytes())
+        request = parse(sys.stdin.buffer.read(MAX_BYTES + 1))
+        sys.stdout.buffer.write(canonical(writing_turn(config, request)) + b"\n")
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- never surface native errors or launch data
+        raise SystemExit(1) from None

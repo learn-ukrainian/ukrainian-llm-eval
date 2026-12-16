@@ -156,3 +156,52 @@ def test_native_fixture_subprocess_inherits_no_keys_fallback_or_tool_access(tmp_
     assert env["ANTHROPIC_MAX_RETRIES"] == "0"
     assert env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
     assert text == "sample"
+
+
+@pytest.mark.parametrize("model", (wire.SOL, wire.ASTRA, wire.NEON))
+@pytest.mark.parametrize("failure", [307, 429, 500, "protocol", "oversize"])
+def test_failed_https_exchange_cannot_follow_redirect_retry_or_leak_provider_text(monkeypatch, model, failure):
+    calls = []
+
+    class Connection:
+        status = failure if isinstance(failure, int) else 200
+
+        def __init__(self, host, timeout):
+            assert host in {"api.openai.com", "generativelanguage.googleapis.com"}
+
+        def request(self, method, path, body, headers):
+            calls.append(method)
+
+        def getresponse(self):
+            if failure == "protocol":
+                raise wire.http.client.BadStatusLine("private")
+            return self
+
+        def read(self, size):
+            assert failure == "oversize"
+            return b"x" * size
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(wire.http.client, "HTTPSConnection", Connection)
+    count, _ = wire.requests_for(model, "a" * 64, "private", 6000)
+    with pytest.raises(OSError) as exc:
+        wire._post(count, "fake")
+    assert calls == ["POST", "closed"]
+    assert "private" not in str(exc.value) and "fake" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"store": True},
+        {"previous_response_id": "foreign"},
+        {"conversation": {}},
+        {"max_output_tokens": 6000},
+        {"reasoning": {"effort": "low"}},
+    ],
+)
+def test_responses_rejects_reported_setting_drift_even_with_matching_usage(change):
+    with pytest.raises(ValueError):
+        wire.answer(wire.SOL, raw(response(wire.SOL) | change), 8000, 2000)
