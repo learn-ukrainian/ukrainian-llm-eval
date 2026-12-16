@@ -1,7 +1,7 @@
 """Shared support for the direct, paid provider API adapters.
 
-``api_anthropic`` (Messages API) and ``api_openai`` (Responses API) only
-produce answers.  This module holds what they share: configuration checks,
+The Messages, Responses and Interactions API adapters only produce answers.
+This module holds what they share: configuration checks,
 list prices and cost estimates, the runner-path trial, and one suite command
 that runs a packet (optionally split by a frozen segment plan) one
 synchronous request at a time, then writes the existing run and evidence
@@ -49,6 +49,14 @@ _SOL_SHORT_CONTEXT_MAX_INPUT_TOKENS = 272_000
 _SOL_MAX_INPUT_TOKENS = 922_000
 _SOL_SHORT_PRICES = (Decimal(2), Decimal(10))
 _SOL_LONG_PRICES = (Decimal(4), Decimal(15))
+# Standard list prices and unified context limits checked 2026-12-16 on
+# https://aistudio.google.com/docs/models/gemini-4-neon and /docs/thinking.
+_GEMINI_MODEL = "gemini-4-neon"
+_GEMINI_PRICES = (Decimal(3), Decimal(15))
+_GEMINI_CONTEXT_TOKENS = 1_048_576
+_GEMINI_SYNC_OUTPUT_TOKENS = 65_536
+_GEMINI_USAGE_FIELDS = ("cached_input_tokens", "visible_output_tokens", "thought_tokens")
+_GEMINI_PRICE_SOURCE = "Gemini standard list-price equivalent, checked 2026-12-16; cached input at full price"
 _MILLION = Decimal(1_000_000)
 _PROVIDERS = {
     "anthropic-api": {
@@ -60,6 +68,11 @@ _PROVIDERS = {
         "efforts": frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"}),
         "temperature_max": 2,
         "harness": "openai-responses",
+    },
+    "gemini-api": {
+        "efforts": frozenset({"high"}),
+        "temperature_max": 2,
+        "harness": "gemini-interactions",
     },
 }
 _FIELDS = {
@@ -96,7 +109,7 @@ def validate_api_config(config: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(model, str) or not model or model.strip() != model:
         raise AdapterError("configuration model must be a nonempty string")
     effort = config["effort"]
-    if effort is not None and effort not in spec["efforts"]:
+    if effort is not None and (not isinstance(effort, str) or effort not in spec["efforts"]):
         raise AdapterError("configuration effort is unsupported by this API")
     temperature = config.get("temperature")
     if temperature is not None and (
@@ -110,6 +123,13 @@ def validate_api_config(config: Mapping[str, Any]) -> dict[str, Any]:
             raise AdapterError(f"configuration {field} must be positive")
     if config["tools"] != []:
         raise AdapterError("direct API adapters are closed-book only; tools must be empty")
+    if config["adapter"] == "gemini-api":
+        if model != _GEMINI_MODEL or effort != "high":
+            raise AdapterError("Gemini configuration requires gemini-4-neon at high effort")
+        if config["max_output_tokens"] > _GEMINI_SYNC_OUTPUT_TOKENS:
+            raise AdapterError("Gemini configuration max_output_tokens exceeds the synchronous limit")
+        if "usd_per_mtok" in config:
+            raise AdapterError("Gemini configuration uses verified list prices without overrides")
     for field in ("corpus_id", "provider"):
         value = config.get(field)
         if value is not None and (not isinstance(value, str) or not value.strip()):
@@ -155,6 +175,8 @@ def _uses_builtin_sol_prices(config: Mapping[str, Any]) -> bool:
 
 def prices(config: Mapping[str, Any], *, input_tokens: int | None = None) -> tuple[Decimal, Decimal]:
     """Return USD per million tokens, using Sol's long-context rates if no input count is supplied."""
+    if config.get("adapter") == "gemini-api":
+        return _GEMINI_PRICES
     if "usd_per_mtok" in config:
         override = config["usd_per_mtok"]
         return _decimal(override["input"], "usd_per_mtok"), _decimal(override["output"], "usd_per_mtok")
@@ -171,16 +193,17 @@ def prices(config: Mapping[str, Any], *, input_tokens: int | None = None) -> tup
 MAX_UNION_PARAMETERS = 16
 
 
-def api_schema(packet: Mapping[str, Any], *, enum_nulls: bool = False) -> dict[str, Any]:
+def api_schema(packet: Mapping[str, Any], *, enum_nulls: bool = False, line_pattern: bool = True) -> dict[str, Any]:
     """The shared response schema, narrowed to what structured outputs accept.
 
-    Neither provider accepts string length keywords; the GEC line pattern
+    The shared subset omits string length keywords; the GEC line pattern
     already requires one character.  A GEC answer must be a correction (the
     prompt asks for the unchanged sentence when nothing is wrong), so its
     ``null`` branch is dropped.  With ``enum_nulls`` (Anthropic, which allows
     at most 16 union-typed parameters per request) a nullable option enum
     becomes one enum containing ``null``.  Every answer is still checked by
-    ``adapters._extract_responses``.
+    ``adapters._extract_responses``, including single-line GEC answers on
+    providers whose structured-output subset omits patterns.
     """
 
     def narrow(value: Any) -> Any:
@@ -192,7 +215,7 @@ def api_schema(packet: Mapping[str, Any], *, enum_nulls: bool = False) -> dict[s
         if set(value) == {"anyOf"} and isinstance(branches, list) and len(branches) == 2 and {"type": "null"} in branches:
             other = narrow(next(branch for branch in branches if branch != {"type": "null"}))
             if other.get("type") == "string" and "pattern" in other:
-                return other
+                return other if line_pattern else {"type": "string"}
             if enum_nulls and set(other) == {"type", "enum"} and other["type"] == "string":
                 return {"enum": [*other["enum"], None]}
         return {key: narrow(item) for key, item in value.items() if key != "minLength"}
@@ -220,6 +243,10 @@ def estimate_input_tokens(params: Mapping[str, Any]) -> int:
 
 
 def _budget_input_tokens(config: Mapping[str, Any], params: Mapping[str, Any]) -> int:
+    if config.get("adapter") == "gemini-api":
+        # Input and combined output share one window. Output has the higher
+        # price, so the cost is maximized when output fills its allowance.
+        return _GEMINI_CONTEXT_TOKENS - config["max_output_tokens"]
     # The offline byte estimate cannot bound Sol's provider-side prompt and schema tokenization.
     if _uses_builtin_sol_prices(config):
         return _SOL_MAX_INPUT_TOKENS
@@ -227,7 +254,7 @@ def _budget_input_tokens(config: Mapping[str, Any], params: Mapping[str, Any]) -
 
 
 def request_upper_bound_usd(config: Mapping[str, Any], params: Mapping[str, Any]) -> Decimal:
-    """Estimated input plus the full output allowance (which includes thinking)."""
+    """Budget input allowance plus the full output allowance (including thinking)."""
     price_in, price_out = prices(config)
     return (_budget_input_tokens(config, params) * price_in + config["max_output_tokens"] * price_out) / _MILLION
 
@@ -367,6 +394,10 @@ def _provider_module(adapter: str) -> ModuleType:
         from . import api_anthropic
 
         return api_anthropic
+    if adapter == "gemini-api":
+        from . import api_gemini
+
+        return api_gemini
     from . import api_openai
 
     return api_openai
@@ -388,33 +419,48 @@ def run_api_trial(
     if bound > _decimal(checked["max_usd_per_trial"], "max_usd_per_trial"):
         raise AdapterError("API request budget refused: estimate exceeds max_usd_per_trial")
     if evidence is not None:
-        evidence("api_request", {"params": params, "estimated_usd_upper_bound": str(bound)})
+        request = {"params": params, "estimated_usd_upper_bound": str(bound)}
+        if checked["adapter"] == "gemini-api":
+            request["price_source"] = _GEMINI_PRICE_SOURCE
+        evidence("api_request", request)
     started = time.monotonic()
     client = provider.make_client()
+    gemini = checked["adapter"] == "gemini-api"
     try:
         raw = provider.call(client, params, checked["timeout_seconds"])
     except Exception as exc:  # SDK errors are normalised; their text may hold request detail
-        raise AdapterError("API response " + sdk_reason(exc)) from exc
+        reason = sdk_reason(exc)
+        if gemini:
+            if evidence is not None:
+                evidence("api_response", {"raw": None, "transport_failure": reason})
+            return _failed_api_trial(packet, checked, {}, reason,
+                                     _metrics(None, None, time.monotonic() - started, gemini=True))
+        raise AdapterError("API response " + reason) from exc
     if evidence is not None:
         escaped = unencodable_response(raw)
         evidence(*(("api_response", raw) if escaped is None else ("api_response_unencodable", escaped)))
     usage = parse(provider.read_usage, raw)
-    metrics = _metrics(usage, usage_cost(checked, usage), time.monotonic() - started)
+    metrics = _metrics(usage, usage_cost(checked, usage), time.monotonic() - started, gemini=gemini)
     try:
         answer = parse(provider.read_answers, raw, packet, checked)
     except AdapterError as exc:
         # The response was billed: keep its usage, cost and settings in a failed trial.
-        return {
-            "status": "failed",
-            "failure_reason": adapters.normalized_reason(exc),
-            "responses": {str(item["id"]): None for item in packet["items"]},
-            "identity": _identity(checked, effective_model=_text(raw.get("model")) or "unknown",
-                                  session_id=_text(raw.get("id"))),
-            "metrics": metrics,
-        }
+        return _failed_api_trial(packet, checked, raw, adapters.normalized_reason(exc), metrics)
     return {
         "responses": answer["responses"],
         "identity": _identity(checked, effective_model=answer["model"], session_id=answer["id"]),
+        "metrics": metrics,
+    }
+
+
+def _failed_api_trial(packet: Mapping[str, Any], config: Mapping[str, Any], raw: Mapping[str, Any],
+                      reason: str, metrics: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "status": "failed",
+        "failure_reason": reason,
+        "responses": {str(item["id"]): None for item in packet["items"]},
+        "identity": _identity(config, effective_model=_text(raw.get("model")) or "unknown",
+                              session_id=_text(raw.get("id"))),
         "metrics": metrics,
     }
 
@@ -436,10 +482,12 @@ def _identity(config: Mapping[str, Any], *, effective_model: str, session_id: st
         "tool_schema_sha256": digest([]),
         "mcp_server_identity_sha256": None,
         "corpus_id_sha256": digest(config["corpus_id"]) if config["corpus_id"] is not None else None,
+        **({"cost_price_source": _GEMINI_PRICE_SOURCE} if config["adapter"] == "gemini-api" else {}),
     }
 
 
-def _metrics(usage: Mapping[str, Any] | None, cost: Decimal | None, elapsed: float | None) -> dict[str, Any]:
+def _metrics(usage: Mapping[str, Any] | None, cost: Decimal | None, elapsed: float | None, *,
+             gemini: bool = False) -> dict[str, Any]:
     usage = usage or {}
     return {
         "elapsed_seconds": elapsed,
@@ -448,6 +496,7 @@ def _metrics(usage: Mapping[str, Any] | None, cost: Decimal | None, elapsed: flo
         "total_tokens": usage.get("total_tokens"),
         "cost_usd": float(cost) if cost is not None else None,
         "tool_calls": 0,
+        **({field: usage.get(field) for field in _GEMINI_USAGE_FIELDS} if gemini else {}),
     }
 
 
@@ -513,7 +562,10 @@ def _estimate(config: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[d
 
     bound = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
     budget_input_tokens = input_tokens
-    if "usd_per_mtok" in config:
+    if config["adapter"] == "gemini-api":
+        budget_input_tokens = sum(_budget_input_tokens(config, request["params"]) for request in requests)
+        price_source = _GEMINI_PRICE_SOURCE
+    elif "usd_per_mtok" in config:
         price_source = "configuration"
     elif _uses_builtin_sol_prices(config):
         budget_input_tokens = len(requests) * _SOL_MAX_INPUT_TOKENS
@@ -564,7 +616,7 @@ def _row(request: dict[str, Any], config: dict[str, Any], raw: Any, failure: str
         "responses": responses,
         "settings": settings(config),
         "identity": _identity(config, effective_model=effective, session_id=session),
-        "metrics": _metrics(usage, cost, elapsed),
+        "metrics": _metrics(usage, cost, elapsed, gemini=config["adapter"] == "gemini-api"),
     }
 
 
@@ -589,6 +641,9 @@ def _run_object(packet: dict[str, Any], config: dict[str, Any], repeat: int, row
     identity["effective_models"] = effective
     identity["session_ids"] = [row["identity"]["session_id"] for row in rows]
     identity["request_count"] = len(rows)
+    metric_fields = ("elapsed_seconds", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "tool_calls")
+    if config["adapter"] == "gemini-api":
+        metric_fields += _GEMINI_USAGE_FIELDS
     run = {
         "schema": _run_schema(packet),
         "packet_sha256": packet["packet_sha256"],
@@ -598,8 +653,7 @@ def _run_object(packet: dict[str, Any], config: dict[str, Any], repeat: int, row
         "responses": responses,
         "identity": identity,
         "comparison": _comparison(packet, config),
-        "metrics": {field: total(field) for field in
-                    ("elapsed_seconds", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "tool_calls")},
+        "metrics": {field: total(field) for field in metric_fields},
     }
     if failures:
         run["failure_reason"] = failures[0]
@@ -668,7 +722,11 @@ def _run_suite(args: argparse.Namespace, provider: ModuleType) -> int:
             write_private_json(out / "rows" / f"{request['request_id']}.json", row)
             rows.append(row)
             summary["ok" if row["status"] == "ok" else "failed"] += 1
-            summary["cost_usd"] += row["metrics"]["cost_usd"] or 0.0
+            cost = row["metrics"]["cost_usd"]
+            if config["adapter"] == "gemini-api" and cost is None:
+                summary["cost_usd"] = None
+            elif summary["cost_usd"] is not None:
+                summary["cost_usd"] += cost or 0.0
         run = _run_object(packet, config, repeat, rows, units)
         attempt.finalize(run, status="completed" if run["status"] == "ok" else "failed")
         write_private_json(out / "runs" / f"{attempt_id}.json", run)
