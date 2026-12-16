@@ -55,7 +55,7 @@ A configuration uses the usual `zno-nmt.config.v1` fields with `"adapter": "anth
  "tools": [], "corpus_id": null, "provider": null}
 ```
 
-Add `--dry-run` to print the request count and estimated USD without a key or a call. A paid run requires `--max-usd` and refuses before any request when the estimate is higher. The estimate is conservative: about one token per two UTF-8 bytes of request, plus the full `max_output_tokens` for every request, at list price. The adapters include list prices for `claude-opus-5-5`, `claude-sonnet-5-5` and `gpt-6.1-sol`, checked 2026-11-16. Other models need `"usd_per_mtok": {"input": …, "output": …}`. One command per provider runs a segmented suite:
+Add `--dry-run` to print the request count, offline cost estimate (`estimated_usd`) and spending ceiling (`estimated_usd_upper_bound`) without a key or a call. The estimate uses about one token per two UTF-8 bytes of each request and its full `max_output_tokens` allowance. A paid run refuses before any request if the ceiling exceeds `--max-usd`. With built-in `gpt-6.2-sol` pricing, each request's estimate uses short rates through 272,000 estimated input tokens and long rates above that. The ceiling uses 922,000 input tokens per request and long rates ($4 input and $15 output per million tokens), shown in `budget_input_tokens` (total across requests) and `usd_per_mtok`. The adapters also include list prices for `claude-opus-5-5`, `claude-sonnet-5-5` and `gpt-6.1-sol`. Other models need `"usd_per_mtok": {"input": …, "output": …}`. One command per provider runs a segmented suite:
 
 ```sh
 .venv/bin/python -m ukrainian_llm_eval.api_anthropic --config .runtime/api/opus.json \

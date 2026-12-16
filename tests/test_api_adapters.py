@@ -219,38 +219,52 @@ def test_dry_run_counts_segment_requests_without_key(tmp_path, monkeypatch, caps
     # Opus 5.5 list price is $4/$20 per MTok; output is bounded by max_output_tokens.
     assert report["usd_per_mtok"] == {"input": "4", "output": "20"}
     expected = (Decimal(report["estimated_input_tokens"]) * 4 + 6 * 2000 * 20) / Decimal(1_000_000)
+    assert report["budget_input_tokens"] == report["estimated_input_tokens"]
+    assert report["estimated_usd"] == pytest.approx(float(expected))
     assert report["estimated_usd_upper_bound"] == pytest.approx(float(expected))
     with pytest.raises(ValueError, match="price is unknown"):
         api_suite.prices(_config("anthropic-api", "claude-unpriced"))
 
 
-@pytest.mark.parametrize("digit_blocks", [0, 100_000], ids=["short-packet", "possible-long-context"])
-def test_openai_sol_preflight_refuses_budgets_below_long_context_bound(tmp_path, monkeypatch, capsys, digit_blocks):
-    """Defect class: an unknown Sol price or a short-context estimate that admits a costlier request."""
+@pytest.mark.parametrize(("digit_blocks", "requests", "input_tokens", "input_usd", "estimated_usd"), [
+    (0, 1, 828, 0.001656, 0.021656),
+    (100_000, 1, 500_828, 2.003312, 2.033312),
+    (100_000, 2, 501_418, 2.004254, 2.054254),  # Separate inputs of 500,709 and 709 tokens.
+], ids=["short-packet", "above-threshold", "mixed-tier-segments"])
+def test_openai_sol_preflight_prices_each_estimate_and_refuses_below_bound(
+    tmp_path, monkeypatch, capsys, digit_blocks, requests, input_tokens, input_usd, estimated_usd,
+):
+    """Defect class: a flat estimate tier, or a guard that admits a request above the cap."""
     exam = json.loads(json.dumps(_EXAM))
     exam["items"][0]["options"][0]["text"] += "0123456789" * digit_blocks
     packet, _key = prepare_exam(exam)
     _forbid_client(monkeypatch, api_openai)
     config = _config("openai-api", "gpt-6.2-sol")
     questions = ["--questions", str(_write(tmp_path, "q.json", packet))]
+    if requests == 2:
+        questions += ["--segment-plan", str(_write(tmp_path, "p.json", _plan(packet)))]
     base = ["--config", str(_write(tmp_path, "c.json", config)), *questions]
 
     assert api_openai.main(base + ["--dry-run"]) == 0
     estimate = _last_json(capsys)
-    assert (estimate["status"], estimate["requests"]) == ("dry_run", 1)
+    assert (estimate["status"], estimate["requests"]) == ("dry_run", requests)
+    assert estimate["max_output_tokens_per_request"] == 2_000
+    assert estimate["estimated_input_tokens"] == input_tokens
+    assert estimate["estimated_input_usd"] == input_usd
+    assert estimate["estimated_usd"] == estimated_usd
     assert estimate["usd_per_mtok"] == {"input": "4", "output": "15"}
-    assert estimate["estimated_input_tokens"] == 922_000
-    assert estimate["estimated_input_usd"] == 3.688
-    assert estimate["estimated_usd_upper_bound"] == 3.718
+    assert estimate["budget_input_tokens"] == requests * 922_000
+    bound = requests * 3.718
+    assert estimate["estimated_usd_upper_bound"] == bound
 
-    # $2 would admit this request if even the model's full input allowance used short rates.
+    # This cap covers the packet estimate and would also admit the full input allowance at short rates.
     out = tmp_path / "out"
-    assert api_openai.main(base + ["--out-dir", str(out), "--max-usd", "2"]) == 2
+    assert api_openai.main(base + ["--out-dir", str(out), "--max-usd", str(requests * 3)]) == 2
     refused = _last_json(capsys)
-    assert refused["status"] == "refused" and refused["estimated_usd_upper_bound"] == 3.718
-    config["max_usd_per_trial"] = "2"
+    assert refused["status"] == "refused" and refused["estimated_usd_upper_bound"] == bound
+    config["max_usd_per_trial"] = "3"
     assert api_openai.main(["--config", str(_write(tmp_path, "capped.json", config)), *questions,
-                            "--out-dir", str(out), "--max-usd", "4"]) == 2
+                            "--out-dir", str(out), "--max-usd", str(requests * 4)]) == 2
     assert _last_json(capsys)["status"] == "refused"
     assert not out.exists()
 
@@ -292,7 +306,8 @@ def test_openai_sol_rows_price_full_reported_usage_at_exact_tier(
     if override is not None:
         estimate = json.loads((out / "suite.json").read_text())["estimate"]
         assert estimate["usd_per_mtok"] == override
-        assert estimate["estimated_input_tokens"] < 272_000
+        assert estimate["estimated_input_tokens"] == estimate["budget_input_tokens"] == 828
+        assert estimate["estimated_usd"] == estimate["estimated_usd_upper_bound"] == 0.027796
 
 
 def test_segmented_run_maps_answers_back_and_keeps_transport_failures(tmp_path, monkeypatch, capsys):

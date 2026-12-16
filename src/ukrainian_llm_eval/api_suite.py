@@ -154,7 +154,7 @@ def _uses_builtin_sol_prices(config: Mapping[str, Any]) -> bool:
 
 
 def prices(config: Mapping[str, Any], *, input_tokens: int | None = None) -> tuple[Decimal, Decimal]:
-    """Return USD per million tokens, using Sol's long-context rates before usage is known."""
+    """Return USD per million tokens, using Sol's long-context rates if no input count is supplied."""
     if "usd_per_mtok" in config:
         override = config["usd_per_mtok"]
         return _decimal(override["input"], "usd_per_mtok"), _decimal(override["output"], "usd_per_mtok")
@@ -215,12 +215,7 @@ def response_name(packet: Mapping[str, Any]) -> str:
 
 
 def estimate_input_tokens(params: Mapping[str, Any]) -> int:
-    """Conservative input estimate: one token per two UTF-8 bytes of the request.
-
-    Real tokenizers give at least one Cyrillic letter (two bytes) per token, so
-    this over-counts Ukrainian text and JSON.  It covers the prompt and the
-    schema, which structured outputs also bill as input.
-    """
+    """Estimate one token per two serialized UTF-8 bytes, including the prompt and schema, plus 64."""
     return math.ceil(len(adapters.canonical(params).encode("utf-8")) / 2) + 64
 
 
@@ -505,24 +500,39 @@ def _requests(provider: ModuleType, config: dict[str, Any], units: list[dict[str
 
 
 def _estimate(config: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[dict[str, Any], Decimal]:
-    price_in, price_out = prices(config)
-    input_tokens = sum(_budget_input_tokens(config, request["params"]) for request in requests)
-    total = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
+    budget_price_in, budget_price_out = prices(config)
+    output_allowance = config["max_output_tokens"]
+    input_tokens = 0
+    input_usd = output_usd = Decimal(0)
+    for request in requests:
+        tokens = estimate_input_tokens(request["params"])
+        price_in, price_out = prices(config, input_tokens=tokens)
+        input_tokens += tokens
+        input_usd += tokens * price_in / _MILLION
+        output_usd += output_allowance * price_out / _MILLION
+
+    bound = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
+    budget_input_tokens = input_tokens
     if "usd_per_mtok" in config:
         price_source = "configuration"
     elif _uses_builtin_sol_prices(config):
+        budget_input_tokens = len(requests) * _SOL_MAX_INPUT_TOKENS
         price_source = "long-context list price and model input limit checked 2026-12-16"
     else:
         price_source = f"list price checked {PRICES_CHECKED}"
     return {
         "requests": len(requests),
+        # Offline estimate at each request's tier, with the full output allowance.
         "estimated_input_tokens": input_tokens,
-        "max_output_tokens_per_request": config["max_output_tokens"],
-        "estimated_input_usd": float(input_tokens * price_in / _MILLION),
-        "estimated_usd_upper_bound": float(total),
-        "usd_per_mtok": {"input": str(price_in), "output": str(price_out)},
+        "max_output_tokens_per_request": output_allowance,
+        "estimated_input_usd": float(input_usd),
+        "estimated_usd": float(input_usd + output_usd),
+        # Spending refusal uses the upper bound, with these input tokens and rates.
+        "budget_input_tokens": budget_input_tokens,
+        "estimated_usd_upper_bound": float(bound),
+        "usd_per_mtok": {"input": str(budget_price_in), "output": str(budget_price_out)},
         "price_source": price_source,
-    }, total
+    }, bound
 
 
 def _row(request: dict[str, Any], config: dict[str, Any], raw: Any, failure: str | None,
@@ -681,8 +691,8 @@ def parser(provider: ModuleType) -> argparse.ArgumentParser:
     cli.add_argument("--questions", type=Path, required=True)
     cli.add_argument("--segment-plan", type=Path, help="Frozen segment plan: one request per segment")
     cli.add_argument("--out-dir", type=Path, help="New private output directory (required unless --dry-run)")
-    cli.add_argument("--max-usd", help="Refuse before any request if the estimate exceeds this (required)")
-    cli.add_argument("--dry-run", action="store_true", help="Print request count and estimate; no key or call")
+    cli.add_argument("--max-usd", help="Refuse before any request if the budget upper bound exceeds this (required)")
+    cli.add_argument("--dry-run", action="store_true", help="Print request count, cost estimate and budget upper bound")
     return cli
 
 
