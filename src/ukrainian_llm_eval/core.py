@@ -740,6 +740,18 @@ def _score_item(
     return detail, points, is_correct_item, False, False
 
 
+def _evaluate_pass(scoring: dict[str, Any], raw_points: int) -> tuple[bool | None, str]:
+    """Return (passed, pass_reason) for a completed run without inventing a policy."""
+
+    if scoring["kind"] == "benchmark":
+        return None, "benchmark"
+    policy_url = scoring["policy_url"]
+    threshold = scoring["pass_threshold"]
+    if not (isinstance(policy_url, str) and policy_url.strip()) or threshold is None:
+        return None, "no_official_policy"
+    return raw_points >= threshold, "policy_applied"
+
+
 def score_run(packet: dict[str, Any], key: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
     """Validate and score one run without repairing or guessing answers."""
 
@@ -760,6 +772,7 @@ def score_run(packet: dict[str, Any], key: dict[str, Any], run: dict[str, Any]) 
             "missing_items": None,
             "invalid_items": None,
             "passed": None,
+            "pass_reason": "run_failed",
             "scoring_kind": scoring["kind"],
             "items": [_failed_item_detail(item) for item in packet["items"]],
             "identity": dict(run_value["identity"]),
@@ -783,11 +796,7 @@ def score_run(packet: dict[str, Any], key: dict[str, Any], run: dict[str, Any]) 
         missing_items += int(missing)
         invalid_items += int(invalid)
     max_points = denominator["points"]
-    if scoring["kind"] == "benchmark":
-        passed: bool | None = None
-    else:
-        threshold = scoring["pass_threshold"]
-        passed = bool(scoring["policy_url"] and threshold is not None and raw_points >= threshold)
+    passed, pass_reason = _evaluate_pass(scoring, raw_points)
     return {
         "schema": "zno-nmt.score.v1",
         "packet_sha256": packet["packet_sha256"],
@@ -800,6 +809,7 @@ def score_run(packet: dict[str, Any], key: dict[str, Any], run: dict[str, Any]) 
         "missing_items": missing_items,
         "invalid_items": invalid_items,
         "passed": passed,
+        "pass_reason": pass_reason,
         "scoring_kind": scoring["kind"],
         "items": details,
         "identity": dict(run_value["identity"]),
@@ -821,6 +831,7 @@ def _score_summary(score: dict[str, Any]) -> dict[str, Any]:
             "missing_items",
             "invalid_items",
             "passed",
+            "pass_reason",
         )
     }
 
