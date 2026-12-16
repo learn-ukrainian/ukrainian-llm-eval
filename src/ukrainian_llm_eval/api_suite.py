@@ -43,6 +43,12 @@ LIST_PRICES_USD_PER_MTOK: dict[str, tuple[str, str]] = {
     "gpt-6.1-sol": ("2", "10"),
 }
 PRICES_CHECKED = "2026-11-16"
+# Standard pricing and limits checked 2026-12-16 on
+# https://developers.openai.com/api/docs/models/gpt-6.2-sol.
+_SOL_SHORT_CONTEXT_MAX_INPUT_TOKENS = 272_000
+_SOL_MAX_INPUT_TOKENS = 922_000
+_SOL_SHORT_PRICES = (Decimal(2), Decimal(10))
+_SOL_LONG_PRICES = (Decimal(4), Decimal(15))
 _MILLION = Decimal(1_000_000)
 _PROVIDERS = {
     "anthropic-api": {
@@ -143,11 +149,19 @@ def preflight(config: Mapping[str, Any], condition: str) -> dict[str, Any]:
     }
 
 
-def prices(config: Mapping[str, Any]) -> tuple[Decimal, Decimal]:
-    """Return list prices per million tokens; unknown models need ``usd_per_mtok``."""
+def _uses_builtin_sol_prices(config: Mapping[str, Any]) -> bool:
+    return config.get("adapter") == "openai-api" and config["model"] == "gpt-6.2-sol" and "usd_per_mtok" not in config
+
+
+def prices(config: Mapping[str, Any], *, input_tokens: int | None = None) -> tuple[Decimal, Decimal]:
+    """Return USD per million tokens, using Sol's long-context rates if no input count is supplied."""
     if "usd_per_mtok" in config:
         override = config["usd_per_mtok"]
         return _decimal(override["input"], "usd_per_mtok"), _decimal(override["output"], "usd_per_mtok")
+    if _uses_builtin_sol_prices(config):
+        if input_tokens is not None and input_tokens <= _SOL_SHORT_CONTEXT_MAX_INPUT_TOKENS:
+            return _SOL_SHORT_PRICES
+        return _SOL_LONG_PRICES
     if config["model"] not in LIST_PRICES_USD_PER_MTOK:
         raise AdapterError("model price is unknown; set usd_per_mtok in the configuration")
     raw_in, raw_out = LIST_PRICES_USD_PER_MTOK[config["model"]]
@@ -201,19 +215,21 @@ def response_name(packet: Mapping[str, Any]) -> str:
 
 
 def estimate_input_tokens(params: Mapping[str, Any]) -> int:
-    """Conservative input estimate: one token per two UTF-8 bytes of the request.
-
-    Real tokenizers give at least one Cyrillic letter (two bytes) per token, so
-    this over-counts Ukrainian text and JSON.  It covers the prompt and the
-    schema, which structured outputs also bill as input.
-    """
+    """Estimate one token per two serialized UTF-8 bytes, including the prompt and schema, plus 64."""
     return math.ceil(len(adapters.canonical(params).encode("utf-8")) / 2) + 64
+
+
+def _budget_input_tokens(config: Mapping[str, Any], params: Mapping[str, Any]) -> int:
+    # The offline byte estimate cannot bound Sol's provider-side prompt and schema tokenization.
+    if _uses_builtin_sol_prices(config):
+        return _SOL_MAX_INPUT_TOKENS
+    return estimate_input_tokens(params)
 
 
 def request_upper_bound_usd(config: Mapping[str, Any], params: Mapping[str, Any]) -> Decimal:
     """Estimated input plus the full output allowance (which includes thinking)."""
     price_in, price_out = prices(config)
-    return (estimate_input_tokens(params) * price_in + config["max_output_tokens"] * price_out) / _MILLION
+    return (_budget_input_tokens(config, params) * price_in + config["max_output_tokens"] * price_out) / _MILLION
 
 
 def usage_cost(config: Mapping[str, Any], usage: Mapping[str, Any]) -> Decimal:
@@ -222,9 +238,10 @@ def usage_cost(config: Mapping[str, Any], usage: Mapping[str, Any]) -> Decimal:
     Cache writes (unused here) are charged at twice the input price and cache
     reads at the full input price, so the figure does not under-count.
     """
-    price_in, price_out = prices(config)
     tokens_in = usage["input_tokens"] + usage.get("cache_read_input_tokens", 0)
     tokens_in += 2 * usage.get("cache_creation_input_tokens", 0)
+    # OpenAI includes cached tokens in input_tokens, so this selects the tier and charges cache reads at full price.
+    price_in, price_out = prices(config, input_tokens=usage["input_tokens"])
     return (tokens_in * price_in + usage["output_tokens"] * price_out) / _MILLION
 
 
@@ -483,18 +500,39 @@ def _requests(provider: ModuleType, config: dict[str, Any], units: list[dict[str
 
 
 def _estimate(config: dict[str, Any], requests: list[dict[str, Any]]) -> tuple[dict[str, Any], Decimal]:
-    price_in, price_out = prices(config)
-    input_tokens = sum(estimate_input_tokens(request["params"]) for request in requests)
-    total = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
+    budget_price_in, budget_price_out = prices(config)
+    output_allowance = config["max_output_tokens"]
+    input_tokens = 0
+    input_usd = output_usd = Decimal(0)
+    for request in requests:
+        tokens = estimate_input_tokens(request["params"])
+        price_in, price_out = prices(config, input_tokens=tokens)
+        input_tokens += tokens
+        input_usd += tokens * price_in / _MILLION
+        output_usd += output_allowance * price_out / _MILLION
+
+    bound = sum((request_upper_bound_usd(config, request["params"]) for request in requests), Decimal(0))
+    budget_input_tokens = input_tokens
+    if "usd_per_mtok" in config:
+        price_source = "configuration"
+    elif _uses_builtin_sol_prices(config):
+        budget_input_tokens = len(requests) * _SOL_MAX_INPUT_TOKENS
+        price_source = "long-context list price and model input limit checked 2026-12-16"
+    else:
+        price_source = f"list price checked {PRICES_CHECKED}"
     return {
         "requests": len(requests),
+        # Offline estimate at each request's tier, with the full output allowance.
         "estimated_input_tokens": input_tokens,
-        "max_output_tokens_per_request": config["max_output_tokens"],
-        "estimated_input_usd": float(input_tokens * price_in / _MILLION),
-        "estimated_usd_upper_bound": float(total),
-        "usd_per_mtok": {"input": str(price_in), "output": str(price_out)},
-        "price_source": "configuration" if "usd_per_mtok" in config else f"list price checked {PRICES_CHECKED}",
-    }, total
+        "max_output_tokens_per_request": output_allowance,
+        "estimated_input_usd": float(input_usd),
+        "estimated_usd": float(input_usd + output_usd),
+        # Spending refusal uses the upper bound, with these input tokens and rates.
+        "budget_input_tokens": budget_input_tokens,
+        "estimated_usd_upper_bound": float(bound),
+        "usd_per_mtok": {"input": str(budget_price_in), "output": str(budget_price_out)},
+        "price_source": price_source,
+    }, bound
 
 
 def _row(request: dict[str, Any], config: dict[str, Any], raw: Any, failure: str | None,
@@ -653,8 +691,8 @@ def parser(provider: ModuleType) -> argparse.ArgumentParser:
     cli.add_argument("--questions", type=Path, required=True)
     cli.add_argument("--segment-plan", type=Path, help="Frozen segment plan: one request per segment")
     cli.add_argument("--out-dir", type=Path, help="New private output directory (required unless --dry-run)")
-    cli.add_argument("--max-usd", help="Refuse before any request if the estimate exceeds this (required)")
-    cli.add_argument("--dry-run", action="store_true", help="Print request count and estimate; no key or call")
+    cli.add_argument("--max-usd", help="Refuse before any request if the budget upper bound exceeds this (required)")
+    cli.add_argument("--dry-run", action="store_true", help="Print request count, cost estimate and budget upper bound")
     return cli
 
 
