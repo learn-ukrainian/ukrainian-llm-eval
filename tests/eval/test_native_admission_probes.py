@@ -4,6 +4,7 @@ import importlib
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -130,6 +131,266 @@ def test_codex_does_not_substitute_model_or_effort():
         codex.normalize(*codex_values(), "other-model", "medium", "codex")
     with pytest.raises(common.ProbeError, match="effort_unsupported"):
         codex.normalize(*codex_values(), "gpt-6-astra", "ultra", "codex")
+
+
+OPUS = "claude-opus-5-5"
+
+
+def opus_stream():
+    return [
+        {"type": "system", "subtype": "init", "model": OPUS, "apiKeySource": "none",
+         "tools": [], "mcp_servers": []},
+        {"type": "assistant", "parent_tool_use_id": None, "message": {"role": "assistant", "model": OPUS,
+         "content": [{"type": "text", "text": "synthetic-private " + OPUS}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+         "result": "synthetic-private " + OPUS, "total_cost_usd": 123.45,
+         "usage": {"output_tokens": 1},
+         "modelUsage": {OPUS: {"canonicalModel": OPUS, "outputTokens": 1, "provider": "firstParty"}}},
+    ]
+
+
+@pytest.fixture
+def opus_native(monkeypatch, tmp_path):
+    """Only this fake executable receives argv/stdin. No provider or real home."""
+    auth, profile, usage = claude_values()
+    auth.update(apiProvider="firstParty", orgName="synthetic-name")
+    identity = subscriptions.normalize_claude(auth, profile, usage, "claude-opus-5")
+    cfg = config()
+    cfg.update(provider="claude", model=OPUS, effort="high")
+    cfg["capability"].update(model=OPUS, effort="high")
+    cfg["entitlement"]["account_sha256"] = identity
+    account = {"email": auth["email"], "organization": auth["orgId"], "subscriptionType": "Claude Max",
+               "apiProvider": "firstParty"}
+    fixture = {"auth": auth, "account": account, "events": opus_stream(), "exit": 0}
+    monkeypatch.setattr(common.os, "environ", {
+        "HOME": str(tmp_path), "USER": "synthetic", "CLAUDE_CONFIG_DIR": str(tmp_path / "selected"),
+        "ADMISSION_BEARER_TOKEN": "synthetic-secret", "HTTPS_PROXY": "synthetic-secret",
+        "ANTHROPIC_BASE_URL": "synthetic-secret", "CLAUDE_CODE_USE_BEDROCK": "1",
+    })
+    calls = []
+
+    def status(url, token, **kwargs):
+        assert token == "synthetic-secret"
+        calls.append(url)
+        return {subscriptions.CLAUDE + "profile": profile, subscriptions.CLAUDE + "usage": usage}[url]
+
+    monkeypatch.setattr(subscriptions, "provider_json", status)
+    monkeypatch.setattr(subscriptions, "provider_pace_after_admission", lambda: calls.append("pace"))
+    native = tmp_path / "synthetic-claude"
+    log = tmp_path / "calls"
+
+    def prepare():
+        fixture["exact"] = cfg["model"] == OPUS
+        native.write_text(f"#!{sys.executable}\nfixture={fixture!r}\n" + '''
+import json, os, sys
+from pathlib import Path
+root = Path(__file__).parent
+def record(stage):
+    with (root / "calls").open("a") as out:
+        print(stage, file=out)
+args = sys.argv[1:]
+assert os.environ["HOME"] == str(root)
+if fixture["exact"]:
+    assert os.environ["CLAUDE_CONFIG_DIR"] == str(root / "selected")
+assert not {"ANTHROPIC_API_KEY","ANTHROPIC_BASE_URL","ADMISSION_BEARER_TOKEN","CLAUDE_CODE_USE_BEDROCK",
+            "HTTPS_PROXY","CLAUDE_CODE_OAUTH_TOKEN"} & os.environ.keys()
+if args == ["auth","status","--json"]:
+    record("auth")
+    print(json.dumps(fixture["auth"]))
+    sys.exit(0)
+record("child")
+assert args[0] == "-p" and "--fallback-model" not in args
+def value(flag):
+    assert args.count(flag) == 1
+    return args[args.index(flag)+1]
+assert value("--model") == "claude-opus-5-5" and value("--effort") == "high"
+assert value("--input-format") == value("--output-format") == "stream-json"
+assert value("--max-turns") == "1" and value("--tools") == value("--setting-sources") == ""
+assert {"--restricted","--strict-mcp-config","--disable-slash-commands","--no-session-persistence"} <= set(args)
+assert json.loads(value("--mcp-config")) == {"mcpServers":{}}
+settings = json.loads(value("--settings"))
+assert settings["availableModels"] == ["claude-opus-5-5"] and settings["switchModelsOnFlag"] is False
+assert settings["disableAllHooks"] is True
+assert os.environ["ANTHROPIC_MAX_RETRIES"] == "0" and os.environ["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
+assert os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "64"
+print("synthetic-secret",file=sys.stderr)
+init = json.loads(input())
+assert init["type"] == "control_request" and init["request"]["subtype"] == "initialize"
+print(json.dumps({"type":"control_response","response":{"subtype":"success",
+    "request_id":fixture.get("request_id",init["request_id"]),"response":{"account":fixture["account"]}}}), flush=True)
+for line in sys.stdin:
+    record("prompt")
+    msg = json.loads(line)
+    assert msg["type"] == "user" and msg["session_id"] == value("--session-id")
+    for event in fixture["events"]:
+        print(json.dumps({"session_id":value("--session-id"), **event}) if isinstance(event,dict) else event)
+sys.exit(fixture["exit"])
+''')
+        native.chmod(0o700)
+        cfg.update(binary=str(native), runtime_files=[{"path": str(native), "byte_sha256": common.file_hash(native)}])
+        path = tmp_path / "config.json"
+        path.write_bytes(common.canonical(cfg))
+        monkeypatch.setattr(sys, "argv", ["native_probe.py", str(path), "--inspect-claude-model"])
+        return cfg
+
+    def stages():
+        return log.read_text().splitlines() if log.exists() else []
+
+    return SimpleNamespace(prepare=prepare, stages=stages, fixture=fixture, profile=profile,
+                           usage=usage, cfg=cfg, calls=calls)
+
+
+def test_status_only_diagnostic_cannot_consume_a_model_turn(opus_native, capsys):
+    opus_native.prepare()
+    sys.argv[-1] = "--inspect-subscription"
+    assert probe.main() == 0
+    summary = common.parse(capsys.readouterr().out)
+    assert summary["admission"] is False and "verified_model" not in summary
+    assert opus_native.stages() == ["auth"]
+
+
+def test_model_canary_rejects_another_route_before_status(opus_native, capsys):
+    opus_native.cfg["model"] = "claude-opus-5"
+    opus_native.prepare()
+    assert probe.main() == 1
+    assert common.parse(capsys.readouterr().err)["failure"] == "provider_unsupported"
+    assert not opus_native.stages() and not opus_native.calls
+
+
+def test_opus_fresh_one_turn_result_passes_strict_controller_without_private_fields(opus_native):
+    opus_native.fixture["events"].insert(1, {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}})
+    opus_native.usage["limits"].append({"scope": {"model": {"id": OPUS, "display_name": "Opus"}}, "percent": 5})
+    cfg = opus_native.prepare()
+    req = request()
+    req.update(model=OPUS, effort="high")
+    rehash(req)
+    result = probe.build_result(req, cfg, probe.collect(cfg, req["requested_at"]), support())
+    assert_controller_accepts(result, req, cfg)
+    assert result["capability"]["state"]["model"] == OPUS
+    assert b"synthetic" not in common.canonical(result)
+    assert opus_native.stages() == ["auth", "child", "prompt"]
+    assert opus_native.calls == [subscriptions.CLAUDE + "profile", subscriptions.CLAUDE + "usage", "pace"]
+
+
+@pytest.mark.parametrize("defect", ["success", "exit", "junk", "duplicate_key", "stale", "echo", "conflict", "route"])
+def test_opus_diagnostic_never_leaks_or_retries_untrusted_result(opus_native, capsys, defect):
+    events = opus_native.fixture["events"]
+    if defect == "exit":
+        opus_native.fixture["exit"] = 1
+    if defect == "junk":
+        events.insert(1, "synthetic-secret")
+    if defect == "duplicate_key":
+        events.insert(1, '{"type":"assistant","type":"rate_limit_event"}')
+    if defect == "stale":
+        events[1]["session_id"] = "previous"
+    if defect == "route":
+        events[0]["apiProvider"] = "bedrock"
+    if defect == "echo":
+        events[1]["message"].pop("model")
+    if defect == "conflict":
+        events.insert(1, copy.deepcopy(events[1]))
+        events[1]["message"]["model"] = "claude-opus-5"
+    opus_native.prepare()
+    status = probe.main()
+    out, err = capsys.readouterr()
+    assert opus_native.stages() == ["auth", "child", "prompt"]
+    assert all(value not in out + err for value in ("synthetic", "total_cost", "123.45", "modelUsage", "session_id"))
+    if defect == "success":
+        assert status == 0 and not err
+        summary = common.parse(out)
+        assert common.timestamp(summary.pop("observed_at"))
+        assert summary == {"admission": False, "same_account": True, "extra_usage_explicitly_disabled": True,
+                           "verified_model": OPUS}
+    else:
+        assert status == 1 and not out and common.parse(err)["failure"]
+
+
+@pytest.mark.parametrize("key", ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+def test_opus_key_refuses_before_any_native_or_status_call(opus_native, monkeypatch, key):
+    monkeypatch.setenv(key, "synthetic-secret")
+    with pytest.raises(common.ProbeError, match="^api_credentials_configured$"):
+        probe.collect(opus_native.prepare())
+    assert not opus_native.stages() and not opus_native.calls
+
+
+@pytest.mark.parametrize("defect", ["enabled", "unknown", "zero", "missing", "inactive", "auth", "key", "provider",
+                                    "pinned", "metered", "quota", "family", "exact", "ambiguous"])
+def test_opus_unverified_subscription_never_starts_model_child(opus_native, defect):
+    if defect in ("enabled", "unknown", "zero", "missing"):
+        opus_native.usage["extra_usage"] = {
+            "enabled": {"is_enabled": True}, "unknown": {"is_enabled": None},
+            "zero": {"is_enabled": 0}, "missing": {},
+        }[defect]
+    elif defect == "inactive":
+        opus_native.profile["organization"]["subscription_status"] = "inactive"
+    elif defect == "auth":
+        opus_native.fixture["auth"]["email"] = "other"
+    elif defect == "key":
+        opus_native.fixture["auth"]["apiKeySource"] = "apiKeyHelper"
+    elif defect == "provider":
+        opus_native.fixture["auth"]["apiProvider"] = "bedrock"
+    elif defect == "pinned":
+        opus_native.cfg["entitlement"]["account_sha256"] = "0" * 64
+    elif defect == "metered":
+        opus_native.cfg["entitlement"]["zero_incremental"] = False
+    elif defect == "quota":
+        opus_native.usage["five_hour"]["utilization"] = 100
+    else:
+        scoped = {"id": None if defect == "family" else OPUS,
+                  "display_name": "Sonnet" if defect == "ambiguous" else "Opus"}
+        opus_native.usage["limits"].append({"scope": {"model": scoped}, "percent": 100, "is_active": False})
+    with pytest.raises(common.ProbeError):
+        probe.collect(opus_native.prepare())
+    assert opus_native.stages() == ["auth"]
+
+
+@pytest.mark.parametrize("field,value", [("organization", None), ("organization", "synthetic-name"),
+    ("email", "wrong"), ("apiProvider", "bedrock"), ("tokenSource", "env"), ("apiKeySource", "user"),
+    ("subscriptionType", "pro"), ("request_id", "stale")])
+def test_opus_child_must_bind_login_before_prompt(opus_native, field, value):
+    target = opus_native.fixture if field == "request_id" else opus_native.fixture["account"]
+    target[field] = value
+    with pytest.raises(common.ProbeError):
+        probe.collect(opus_native.prepare())
+    assert opus_native.stages() == ["auth", "child"]
+
+
+@pytest.mark.parametrize("model", ["Opus", "claude-opus-5", OPUS + "[1m]", "prefix-" + OPUS, "<synthetic>", None, {}])
+def test_opus_no_alias_substring_or_synthetic_model_proof(model):
+    events = opus_stream()
+    events[1]["message"]["model"] = model
+    with pytest.raises(common.ProbeError):
+        subscriptions._check_model((dict(e, session_id="test") for e in events), "test")
+
+
+@pytest.mark.parametrize("defect", [
+    lambda e: e.pop(1), lambda e: e.pop(), lambda e: e.append(e[-1]), lambda e: e.append(e[1]),
+    lambda e: e[0].update(apiKeySource="user"), lambda e: e[0].update(tools=["Bash"]),
+    lambda e: e[1].pop("parent_tool_use_id"), lambda e: e[1].update(parent_tool_use_id="subagent"),
+    lambda e: e[1].update(type="user"), lambda e: e[1]["message"].update(content=[{"type": "tool_use"}]),
+    lambda e: e[1]["message"].update(content=[{"type": "text"}]), lambda e: e[-1].pop("result"),
+    lambda e: e[-1].update(is_error=True), lambda e: e[-1].update(subtype="error"),
+    lambda e: e[-1].update(num_turns=2), lambda e: e[-1].pop("modelUsage"),
+    lambda e: e[-1]["modelUsage"].update(other={}), lambda e: e[-1]["modelUsage"].update({OPUS: None}),
+    lambda e: e[-1]["modelUsage"][OPUS].update(canonicalModel="other"),
+    lambda e: e[-1]["modelUsage"][OPUS].update(provider="bedrock"),
+    lambda e: e[-1]["usage"].update(output_tokens=2),
+    lambda e: e[-1]["usage"].update(server_tool_use={"web_search_requests": 1}),
+    lambda e: e.insert(1, {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "isUsingOverage": True}}),
+])
+def test_opus_rejects_missing_forged_or_conflicting_stream_evidence(defect):
+    events = opus_stream()
+    defect(events)
+    with pytest.raises(common.ProbeError):
+        subscriptions._check_model((dict(e, session_id="test") for e in events), "test")
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5", "claude-opus-5", "claude-fable-5-1"])
+def test_preexisting_claude_routes_still_only_read_status(opus_native, model):
+    opus_native.cfg["model"] = model
+    opus_native.usage["limits"].append({"scope": {"model": {"id": OPUS}}, "percent": 100})
+    assert probe.collect(opus_native.prepare())["account_sha256"] == opus_native.cfg["entitlement"]["account_sha256"]
+    assert opus_native.stages() == ["auth"]
 
 
 def test_claude_same_account_binding():
@@ -320,6 +581,10 @@ def test_v2_output_is_accepted_by_existing_strict_controller():
     req, cfg = request(), config()
     result = probe.build_result(req, cfg, observation(), support())
     assert result["capability"]["observed"]["required_input_tokens"] == 350
+    assert_controller_accepts(result, req, cfg)
+
+
+def assert_controller_accepts(result, req, cfg):
     auth = {"schema": "ukrainian-llm-eval.operator-authorization.v1", "route_sha256": "b" * 64,
             "allow_paid": False, "max_new_spend_micro_usd": 0}
     route = {"route_sha256": "b" * 64, "conditions": ["closed_book", "sources"],

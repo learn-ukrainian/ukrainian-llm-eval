@@ -33,8 +33,7 @@ def collect(config, requested_at=None):
         values = codex_status.collect(config)
         identity = codex_status.normalize(*values[:-1], config["model"], config["effort"], config["quota_key"])
     elif provider == "claude":
-        values = subscription_status.collect_claude(config)
-        identity = subscription_status.normalize_claude(*values[:-1], config["model"])
+        return subscription_status.verify_claude(config)
     elif provider == "agy":
         values = subscription_status.collect_agy(config, requested_at=requested_at)
         identity = subscription_status.normalize_agy(*values[:-1], config["model"], config["effort"])
@@ -231,7 +230,8 @@ def build_result(request, config, observation, support):
 
 def main():
     diagnostics = []
-    inspect = len(sys.argv) == 3 and sys.argv[2] in {"--inspect-codex", "--inspect-subscription"}
+    inspect = len(sys.argv) == 3 and sys.argv[2] in {
+        "--inspect-codex", "--inspect-subscription", "--inspect-claude-model"}
     try:
         if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and not inspect):
             fail("invalid_arguments")
@@ -243,6 +243,13 @@ def main():
                 if config["provider"] != "codex":
                     fail("provider_unsupported")
                 result = inspect_codex(config, diagnostics)
+            elif sys.argv[2] == "--inspect-claude-model":
+                if config["provider"] != "claude" or config["model"] != subscription_status.OPUS:
+                    fail("provider_unsupported")
+                observation = collect(config)
+                result = {"admission": False, "observed_at": observation["status_observed_at"],
+                          "same_account": True, "extra_usage_explicitly_disabled": True,
+                          "verified_model": subscription_status.OPUS}
             else:
                 result = inspect_subscription(config, diagnostics)
         else:
@@ -261,7 +268,7 @@ def main():
             print(canonical({"failure": str(exc), "rpc": diagnostics}).decode(), file=sys.stderr)
         else:
             print(str(exc), file=sys.stderr)
-    except Exception:  # noqa: BLE001 -- never expose provider/error/credential data
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- never expose provider/error/credential data
         print("probe_failed", file=sys.stderr)
     return 1
 

@@ -6,14 +6,15 @@ Interactions paths. A private capsule contains the ledger and one sealed
 EvidenceStore attempt per sample. Keep its manifest, builder, fixture, raw
 records and scores out of Git.
 
-**Study execution is blocked.** The current native probe in
-`tools/admission/subscription_status.py` recognizes `claude-opus-5` and
-rejects the exact `claude-opus-5-5` quota as unknown. Family membership
-cannot establish that Claude b has that entitlement. A study plan can be
-frozen. Replay accepts only fixture plans and local synthetic replies.
-There is no credential reader or live sender here.
+**Study execution is blocked.** The [native Opus 5.5 canary](admission.md#claude-opus-55-model-canary)
+checks the selected account and the exact `claude-opus-5-5` stream separately
+from the Opus quota. Only synthetic receipts have been tested. The CTO must
+verify that the native process supplies the same organization UUID before it
+can receive the probe prompt. A study plan can be frozen. Replay accepts only
+fixture plans and local synthetic replies.
 
-Before any study, the coordinator needs a reviewed native probe binding the
+Before any study, the coordinator needs authenticated transport integration,
+independent review of the final pilot head and a live native check binding the
 exact model and account to an active subscription with paid fallback and
 extra usage disabled, plus proof of the installed CLI's turn, retry, tool and
 output controls. The coordinator must also supply independently verified
