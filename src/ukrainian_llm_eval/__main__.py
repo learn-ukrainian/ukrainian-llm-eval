@@ -48,6 +48,31 @@ def parser() -> argparse.ArgumentParser:
         "See docs/running.md. Exit 0: success; 2: invalid input or failed trial.",
     )
     commands = cli.add_subparsers(dest="command", required=True)
+    for action, purpose in (
+        ("plan", "Freeze 20 reviewed writing prompts and four routes"),
+        ("run", "Replay a sealed writing fixture sequentially"),
+        ("verify", "Check writing evidence and optional independent scores"),
+    ):
+        command = commands.add_parser(
+            action + "-writing", help=purpose, description=purpose + ". Offline only. Study execution is disabled.",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            epilog="See docs/writing-pilot.md for the JSON contracts and examples.\n"
+                   "Planning creates a private manifest. Replay writes a private ledger and attempt seals.\n"
+                   "Exit 0 for success or 2 for invalid evidence, refusal or failed samples.",
+        )
+        command.add_argument("--root", type=Path, required=True, help="Private capsule directory, e.g. .runtime/pilot")
+        command.add_argument("--builder", type=Path, required=True, help="Approved builder artifact, hashed as bytes")
+        command.add_argument("--manifest", type=Path, required=True, help="Private plan JSON, new output for planning")
+        if action == "plan":
+            command.add_argument("--specification", type=Path, required=True, help="Reviewed material and route JSON")
+        else:
+            command.add_argument("--manifest-sha256", required=True, help="Externally pinned canonical plan SHA-256")
+        if action == "run":
+            command.add_argument("--fixture", type=Path, required=True, help="Offline JSON tape of synthetic wire replies")
+        if action == "verify":
+            command.add_argument("--raw-seal-sha256", help="Optional trusted raw seal from replay, default recompute")
+            command.add_argument("--scores", type=Path, help="Optional blind score JSON, default raw verification only")
+            command.add_argument("--scores-sha256", help="Canonical score SHA-256, required only with --scores")
     segment = commands.add_parser("prepare-segments", help="Freeze a complete task/question/document partition")
     for name in ("questions", "denominator", "output"):
         segment.add_argument("--" + name, type=Path, required=True)
@@ -338,7 +363,28 @@ def _merge_research_sources(*maps):
 
 
 def execute(args: argparse.Namespace) -> int:
-    if args.command == "prepare-segments":
+    if args.command in {"plan-writing", "run-writing", "verify-writing"}:
+        from . import writing
+
+        builder = args.builder.read_bytes()
+        if args.command == "plan-writing":
+            plan = writing.freeze(read_json(args.specification), builder, args.root)
+            write_private_json(args.manifest, plan)
+            print(json.dumps({"manifest_sha256": digest(plan), "attempts": len(plan["cells"]),
+                              "maximum_micro_usd": plan["maximum_micro_usd"]}))
+            return 0
+        inputs = (read_json(args.manifest), args.manifest_sha256, builder, args.root)
+        if args.command == "run-writing":
+            report = writing.run(*inputs, fixture=read_json(args.fixture))
+        else:
+            if (args.scores is None) != (args.scores_sha256 is None):
+                raise ExamError("supply scores and their trusted digest together")
+            report = writing.verify(*inputs, raw_seal_sha256=args.raw_seal_sha256,
+                                    scores=read_json(args.scores) if args.scores else None,
+                                    scores_sha256=args.scores_sha256)
+        print(json.dumps(report))
+        return 2 if report["failed"] else 0
+    elif args.command == "prepare-segments":
         if args.output.exists():
             raise ExamError("refusing to replace a segment plan")
         plan = derive_segment_plan(read_json(args.questions), suite_id=args.suite,

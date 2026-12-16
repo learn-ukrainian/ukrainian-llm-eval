@@ -20,6 +20,7 @@ from .core import digest
 
 LEGACY_LEDGER_SCHEMA = "ukrainian-llm-eval.shared-spending-ledger.v1"
 LEDGER_SCHEMA = "ukrainian-llm-eval.shared-spending-ledger.v2"
+GROSS_LEDGER_SCHEMA = "ukrainian-llm-eval.shared-spending-ledger.gross.v1"
 RESERVATION_SCHEMA = "ukrainian-llm-eval.shared-spending-reservation.v1"
 USAGE_BOUND_RESERVATION_SCHEMA = "ukrainian-llm-eval.shared-spending-reservation.v2"
 _IDENTIFIER_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,127}\Z")
@@ -107,10 +108,14 @@ def _sha(value: Any, label: str) -> str:
 class SharedSpendingLedger:
     """A SQLite ledger whose ``BEGIN IMMEDIATE`` transaction owns cap allocation."""
 
-    def __init__(self, path: Path, *, ledger_id: str, cap_micro_usd: int):
+    def __init__(self, path: Path, *, ledger_id: str, cap_micro_usd: int,
+                 gross_cap_micro_usd: int | None = None):
         self.path = Path(path)
         self.ledger_id = _identifier(ledger_id, "spending ledger ID")
         self.cap_micro_usd = _integer(cap_micro_usd, "spending cap")
+        self.gross_cap_micro_usd = (
+            None if gross_cap_micro_usd is None else _integer(gross_cap_micro_usd, "gross cap")
+        )
         if not self.path.is_absolute():
             raise SpendingLedgerError("spending ledger path must be absolute")
         _require_owner_only_directory(self.path.parent)
@@ -150,14 +155,17 @@ class SharedSpendingLedger:
                 "settled_micro_usd INTEGER, settlement_evidence_sha256 TEXT, "
                 "credit_reconciliation_sha256 TEXT, settlement_kind TEXT)"
             )
-            row = connection.execute("SELECT schema, ledger_id, cap_micro_usd FROM ledger WHERE singleton=1").fetchone()
-            expected = (LEDGER_SCHEMA, self.ledger_id, self.cap_micro_usd)
+            row = connection.execute("SELECT * FROM ledger WHERE singleton=1").fetchone()
+            expected = self._identity(self.ledger_id, self.cap_micro_usd, self.gross_cap_micro_usd)
             if row is None:
-                connection.execute(
-                    "INSERT INTO ledger(singleton, schema, ledger_id, cap_micro_usd) VALUES(1, ?, ?, ?)",
-                    expected,
-                )
-            elif tuple(row) == (LEGACY_LEDGER_SCHEMA, self.ledger_id, self.cap_micro_usd):
+                if self.gross_cap_micro_usd is not None:
+                    connection.execute("ALTER TABLE ledger ADD COLUMN gross_cap_micro_usd INTEGER")
+                    connection.execute("INSERT INTO ledger VALUES(?, ?, ?, ?, ?)", expected)
+                else:
+                    connection.execute("INSERT INTO ledger VALUES(?, ?, ?, ?)", expected)
+            elif self.gross_cap_micro_usd is None and tuple(row) == (
+                1, LEGACY_LEDGER_SCHEMA, self.ledger_id, self.cap_micro_usd,
+            ):
                 columns = {
                     item["name"] for item in connection.execute("PRAGMA table_info(reservations)").fetchall()
                 }
@@ -171,6 +179,41 @@ class SharedSpendingLedger:
             elif tuple(row) != expected:
                 raise SpendingLedgerError("shared spending ledger identity or cap drift")
             connection.commit()
+
+    @staticmethod
+    def _identity(ledger_id, cap, gross):
+        if gross is None:
+            return (1, LEDGER_SCHEMA, ledger_id, cap)
+        return (1, GROSS_LEDGER_SCHEMA, ledger_id, cap, _integer(gross, "gross cap"))
+
+    @staticmethod
+    def _gross(connection, cap):
+        if cap is None:
+            return {}
+        # Reconciliation refreshes credit availability. It never refunds gross spend.
+        charges = bounds = unresolved = 0
+        for state, maximum, settled, kind in connection.execute(
+            "SELECT state, maximum_micro_usd, settled_micro_usd, settlement_kind FROM reservations"
+        ):
+            _integer(maximum, "gross reservation")
+            if state == "unresolved" and settled is None and kind is None:
+                unresolved += maximum
+            elif state != "settled" or _integer(settled, "gross settlement") > maximum:
+                raise SpendingLedgerError("invalid gross reservation state or amount")
+            elif kind == "authoritative_account_charge":
+                charges += settled
+            elif kind == "conservative_final_usage_upper_bound":
+                bounds += settled
+            else:
+                raise SpendingLedgerError("invalid gross settlement kind")
+        remaining = cap - charges - bounds - unresolved
+        if remaining < 0:
+            raise SpendingLedgerError("shared spending commitments exceed gross cap")
+        return {
+            "schema": GROSS_LEDGER_SCHEMA, "gross_cap_micro_usd": cap,
+            "authoritative_charges_micro_usd": charges, "usage_upper_bounds_micro_usd": bounds,
+            "unresolved_gross_micro_usd": unresolved, "remaining_gross_micro_usd": remaining,
+        }
 
     @staticmethod
     def _totals(connection: sqlite3.Connection) -> tuple[int, int]:
@@ -189,6 +232,7 @@ class SharedSpendingLedger:
             connection.execute("BEGIN")
             settled, unresolved = self._totals(connection)
             count = connection.execute("SELECT COUNT(*) FROM reservations").fetchone()[0]
+            gross = self._gross(connection, self.gross_cap_micro_usd)
             connection.commit()
         return {
             "schema": LEDGER_SCHEMA,
@@ -198,11 +242,13 @@ class SharedSpendingLedger:
             "unresolved_new_spend_micro_usd": unresolved,
             "remaining_new_spend_micro_usd": self.cap_micro_usd - settled - unresolved,
             "reservation_count": int(count),
+            **gross,
         }
 
     @classmethod
     def inspect_readiness(
         cls, path: Path, *, ledger_id: str, cap_micro_usd: int,
+        gross_cap_micro_usd: int | None = None,
     ) -> dict[str, Any]:
         """Validate one existing rollback-journal snapshot without any initialization.
 
@@ -240,7 +286,7 @@ class SharedSpendingLedger:
                 if [row[0] for row in connection.execute("PRAGMA integrity_check")] != ["ok"]:
                     raise SpendingLedgerError("corrupt spending ledger")
                 identity = connection.execute("SELECT * FROM ledger").fetchall()
-                if len(identity) != 1 or tuple(identity[0]) != (1, LEDGER_SCHEMA, ledger_id, cap):
+                if len(identity) != 1 or tuple(identity[0]) != cls._identity(ledger_id, cap, gross_cap_micro_usd):
                     raise SpendingLedgerError("shared spending ledger identity or cap drift")
                 rows = [dict(row) for row in connection.execute(
                     "SELECT reservation_id, binding_sha256, funding_kind, account_sha256, "
@@ -294,6 +340,7 @@ class SharedSpendingLedger:
                     "remaining_new_spend_micro_usd": cap - settled - unresolved,
                     "reservation_count": len(rows), "reservations_sha256": digest(rows),
                     "credit_commitments_micro_usd": credits,
+                    **cls._gross(connection, gross_cap_micro_usd),
                 }
         except (OSError, sqlite3.Error) as exc:
             raise SpendingLedgerError("existing spending ledger is missing, corrupt, or unreadable") from exc
@@ -318,6 +365,11 @@ class SharedSpendingLedger:
         binding_sha256 = digest(dict(binding))
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            identity = connection.execute("SELECT * FROM ledger WHERE singleton=1").fetchone()
+            if identity is None or tuple(identity) != self._identity(
+                self.ledger_id, self.cap_micro_usd, self.gross_cap_micro_usd,
+            ):
+                raise SpendingLedgerError("shared spending ledger identity or cap drift")
             existing = connection.execute("SELECT * FROM reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
             if existing is not None:
                 expected = (binding_sha256, funding_kind, account, maximum)
@@ -328,6 +380,9 @@ class SharedSpendingLedger:
                     raise SpendingLedgerError("shared reservation identity drift")
                 connection.commit()
                 return self._receipt(existing, replayed=True)
+            gross = self._gross(connection, self.gross_cap_micro_usd)
+            if gross and maximum > gross["remaining_gross_micro_usd"]:
+                raise SpendingCapExceeded("next reservation exceeds the authorized gross cap")
             settled, unresolved = self._totals(connection)
             if funding_kind == "metered" and settled + unresolved + maximum > self.cap_micro_usd:
                 connection.rollback()
@@ -440,6 +495,7 @@ class SharedSpendingLedger:
 
 
 __all__ = [
+    "GROSS_LEDGER_SCHEMA",
     "LEDGER_SCHEMA",
     "LEGACY_LEDGER_SCHEMA",
     "RESERVATION_SCHEMA",

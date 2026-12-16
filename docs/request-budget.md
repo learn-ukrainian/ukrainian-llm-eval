@@ -240,3 +240,18 @@ Every metered or existing-credit route in a sequential shared-cap plan must use
 a provider-bound v2 or v3 request-budget mechanism. Mixing a legacy v1 paid
 mechanism into that plan is rejected before admission; legacy whole-plan usage
 without a sequential policy remains supported.
+
+## Optional gross spending policy
+
+A new ledger can additionally pin `gross_cap_micro_usd`. The gross schema
+rejects reopening without that cap or with another value. The original
+`cap_micro_usd` still limits metered spending. The same SQLite transaction
+checks both limits and the account's existing credit before reserving.
+Settled credit counts toward gross spending even after balance reconciliation.
+The gross snapshot separates authoritative charges, conservative usage bounds
+and unresolved maximums. Omitting the option preserves the research ledger
+schema and its new-money policy.
+
+The [writing pilot](writing-pilot.md) uses this option, exact provider request
+bytes and one hold for the count and generation. Its one-turn protocol is
+separate from the research budget mechanism versions above.

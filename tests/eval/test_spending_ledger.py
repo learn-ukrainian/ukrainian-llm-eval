@@ -299,3 +299,35 @@ def test_usage_upper_bound_existing_credit_stays_counted_until_reconciliation(tm
         funding_kind="existing_credit", account_sha256="c" * 64,
         credit_available_micro_usd=100,
     )["state"] == "unresolved"
+
+
+def test_gross_cap_counts_credit_even_after_reconciliation_and_cannot_be_downgraded(tmp_path):
+    path = tmp_path / "pilot" / "shared.db"
+    policy = {"ledger_id": "pilot", "cap_micro_usd": 25_000_000}
+    ledger = SharedSpendingLedger(path, **policy, gross_cap_micro_usd=25_000_000)
+    ledger.reserve("first", {}, maximum_micro_usd=16_000_000, funding_kind="existing_credit",
+                   account_sha256="b" * 64, credit_available_micro_usd=16_000_000)
+    for gross in (None, 26_000_000):
+        with pytest.raises(SpendingLedgerError, match="drift"):
+            SharedSpendingLedger(path, **policy, gross_cap_micro_usd=gross)
+    metered = {"funding_kind": "metered", "account_sha256": "a" * 64}
+    with pytest.raises(SpendingCapExceeded, match="gross"):
+        ledger.reserve("next", {}, maximum_micro_usd=10_000_000, **metered)
+    ledger.settle("first", charged_micro_usd=16_000_000, evidence_sha256="c" * 64)
+    ledger.reconcile_existing_credit("first", evidence_sha256="d" * 64)
+    with pytest.raises(SpendingCapExceeded, match="gross"):
+        ledger.reserve("next", {}, maximum_micro_usd=10_000_000, **metered)
+    ledger.reserve("fits", {}, maximum_micro_usd=9_000_000, **metered)
+    assert ledger.snapshot()["remaining_gross_micro_usd"] == 0
+    ledger.settle("fits", charged_micro_usd=4_000_000, evidence_sha256="e" * 64,
+                  settlement_kind="conservative_final_usage_upper_bound")
+    snapshot = ledger.inspect_readiness(path, **policy, gross_cap_micro_usd=25_000_000)
+    assert snapshot["authoritative_charges_micro_usd"] == 16_000_000
+    assert snapshot["usage_upper_bounds_micro_usd"] == 4_000_000
+    assert snapshot["remaining_gross_micro_usd"] == 5_000_000
+    assert snapshot["remaining_new_spend_micro_usd"] == 21_000_000
+    legacy = SharedSpendingLedger(tmp_path / "legacy.db", **policy)
+    legacy.reserve("first", {}, maximum_micro_usd=16_000_000, funding_kind="existing_credit",
+                   account_sha256="b" * 64, credit_available_micro_usd=16_000_000)
+    legacy.reserve("next", {}, maximum_micro_usd=10_000_000, **metered)
+    assert "remaining_gross_micro_usd" not in legacy.snapshot()
