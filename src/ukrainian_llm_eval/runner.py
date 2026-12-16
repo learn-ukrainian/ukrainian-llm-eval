@@ -105,8 +105,8 @@ def _comparison(packet: Mapping[str, Any], config: Mapping[str, Any]) -> dict[st
         constants["http_adapter_implementation_sha256"] = hashlib.sha256(
             Path(adapters.__file__).with_name("responses_http.py").read_bytes()
         ).hexdigest()
-    elif config["adapter"] in {"anthropic-api", "openai-api"}:
-        module = "api_anthropic.py" if config["adapter"] == "anthropic-api" else "api_openai.py"
+    elif config["adapter"] in {"anthropic-api", "openai-api", "gemini-api"}:
+        module = f"api_{config['adapter'].removesuffix('-api')}.py"
         constants["api_adapter_implementation_sha256"] = {
             filename: hashlib.sha256(Path(adapters.__file__).with_name(filename).read_bytes()).hexdigest()
             for filename in ("api_suite.py", module)
@@ -270,7 +270,7 @@ def run_exam(
             ):
                 if trial["identity"].get(field) != capability.get(field):
                     raise ExamError("native Cursor configuration changed after preflight")
-        elif checked_config["adapter"] in {"anthropic-api", "openai-api"}:
+        elif checked_config["adapter"] in {"anthropic-api", "openai-api", "gemini-api"}:
             from .api_suite import run_api_trial
 
             if request_budget is not None:
@@ -295,8 +295,8 @@ def run_exam(
             )
         if trial.get("status") == "failed":
             expected_ids = [str(item["id"]) for item in checked_packet["items"]]
-            # A direct API trial fails this way only after a billed response, keeping its usage and cost.
-            direct_api = checked_config["adapter"] in {"anthropic-api", "openai-api"} and set(
+            # A failed direct API trial keeps its transport status and any reported usage.
+            direct_api = checked_config["adapter"] in {"anthropic-api", "openai-api", "gemini-api"} and set(
                 trial.get("responses", {})) == set(expected_ids) and not any(trial["responses"].values())
             if not direct_api and not is_candidate_response_failure(trial, expected_response_ids=expected_ids):
                 raise ExamError("candidate response failure evidence is invalid")
