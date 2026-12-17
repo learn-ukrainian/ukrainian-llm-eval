@@ -302,7 +302,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
     alone is not proof of current authorization or cost.
     The experiment-wide POSIX lock covers admission, allocation and execution.
     """
-    from .adapters import build_prompt
+    from .adapters import AdapterError, discover_reference_catalog, submission_prompt
     from .admission import admission_composite_sha256, build_admission_request, verify_admission_evidence
     from .request_budget import request_budget_attempt_id, verify_request_budget_evidence
     from .runner import _comparison
@@ -359,6 +359,8 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
             config = _research_config(configs[route_id], suite, manifest["repeats"])
             prepared = {item["segment_id"]: item for item in segmentation["segments"]}
             records, receipts, failure = [], [], None
+            # One discovery sizes every segment; the run's own preflight must match it.
+            catalog, catalog_listed = None, False
             for scheduled_segment in cell["segments"]:
                 segment_id = scheduled_segment["segment_id"]
                 segment = derive_segment_packet(packet, prepared[segment_id]["item_ids"], segment_id=segment_id)
@@ -377,6 +379,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                                      "condition": cell["condition"], "route_sha256": route["route_sha256"],
                                      "segment_context": context}
                 receipt = existing.get(attempt_id)
+                executed_now = receipt is None
                 if receipt is not None:
                     stored_context = receipt["metadata"].get("segment_context", {})
                     admission_id = stored_context.get("admission_attempt_id")
@@ -396,8 +399,15 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                     try:
                         if route_fingerprint(config, sources_urls.get(route_id)) != route["route_sha256"]:
                             raise ExamError("runtime endpoint drift")
+                        try:
+                            if not catalog_listed:
+                                catalog = discover_reference_catalog(config, cell["condition"], sources_urls.get(route_id))
+                                catalog_listed = True
+                            prompt = submission_prompt(segment, config, cell["condition"], catalog)
+                        except AdapterError as exc:
+                            raise ExamError("candidate prompt cannot be measured") from exc
                         request = build_admission_request(route, config, cell["condition"],
-                                                          input_utf8_bytes=len(build_prompt(segment, cell["condition"], max_tool_calls=config["max_tool_calls"]).encode()),
+                                                          input_utf8_bytes=len(prompt.encode()),
                                                           tool_policy_sha256=manifest["tool_policy_sha256"], composite_sha256=composite)
                         if sequential:
                             available = request_budget_controller.remaining_ceiling_micro_usd()
@@ -495,6 +505,9 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                     verify_request_budget_evidence(budget_evidence, route, config, attempt_id, result)
                 receipts.append(receipt)
                 stop_reason = _research_stop_reason(result, route, config)
+                submitted = result.get("identity", {}).get("reference_catalog_sha256")
+                if executed_now and catalog is not None and submitted not in (None, digest(catalog)):
+                    stop_reason = stop_reason or "reference_catalog_drift"
                 observed_cost = _observed_micro_usd(result, route)
                 if observed_cost is not None and observed_cost > scheduled_segment["reserved_micro_usd"]:
                     stop_reason = "cost_reservation_overrun"
@@ -522,7 +535,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                     # policy, but continue later independently scheduled repeats.
                     failure = result["failure_reason"]
                     break
-                from .adapters import AdapterError, _extract_responses
+                from .adapters import _extract_responses
 
                 try:
                     normalized = _extract_responses({"responses": result.get("responses")}, segment)

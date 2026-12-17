@@ -372,7 +372,9 @@ def preflight_cursor(
     )
     if condition == "sources" and not set(checked["tools"]) <= {tool["name"] for tool in tools}:
         raise _fail("Sources MCP does not expose configured tools")
+    catalog = {"reference_catalog": adapters.reference_catalog(tools, checked["tools"])} if condition == "sources" else {}
     return {
+        **catalog,
         "schema": CURSOR_CAPABILITY_SCHEMA,
         "adapter": CURSOR_ADAPTER,
         "condition": condition,
@@ -504,6 +506,8 @@ def _run_cursor_process(
     timeout: int,
     evidence: Callable[[str, Any], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    if evidence is not None:
+        evidence("candidate_submission", adapters.submission_record(prompt))
     try:
         process = subprocess.Popen(
             argv,
@@ -704,8 +708,7 @@ def _check_session(event: Mapping[str, Any], session_id: str) -> None:
 
 def _parse_answer_payload(content: str, packet: Mapping[str, Any]) -> dict[str, Any] | None:
     try:
-        parsed = adapters._strict_json_loads(content)
-        return adapters._extract_responses(parsed, packet)
+        return adapters.extract_enveloped_responses(content, packet)[0]
     except adapters.AdapterError:
         return None
 
@@ -732,6 +735,7 @@ def _parse_stream_envelope(
     }
     saw_init = False
     saw_result = False
+    result_text = ""
     for line in stdout.splitlines():
         if not line.strip():
             continue
@@ -831,6 +835,7 @@ def _parse_stream_envelope(
             if "result" not in event or not isinstance(event.get("result"), str):
                 raise _fail("CLI stream envelope incomplete")
             saw_result = True
+            result_text = event["result"]
             raw_usage = event.get("usage")
             if isinstance(raw_usage, Mapping):
                 usage["input_tokens"] = _usage_number(raw_usage.get("inputTokens", raw_usage.get("input_tokens")))
@@ -857,6 +862,9 @@ def _parse_stream_envelope(
     if answer_content is None:
         answer_failure_reason = CANDIDATE_RESPONSE_ERROR
     else:
+        # The terminal text joins all segments, so it must end with this answer.
+        if not result_text.rstrip().endswith(answer_content.rstrip()):
+            raise _fail("CLI assistant and result response evidence disagree")
         responses = _parse_answer_payload(answer_content, packet)
         if responses is None:
             answer_failure_reason = CANDIDATE_RESPONSE_ERROR

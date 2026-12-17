@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
+from answer_first_fixtures import wire_responses
 
 from ukrainian_llm_eval import adapters, runner
 from ukrainian_llm_eval.core import prepare_exam
@@ -210,7 +211,8 @@ def test_claude_empty_builtins_and_model_drift_is_rejected(monkeypatch: pytest.M
         stdout = "\n".join(
             [
                 json.dumps({"type": "system", "subtype": "init", "model": "wrong-model", "tools": []}),
-                json.dumps({"type": "result", "result": json.dumps({"responses": {"opaque-1": "A"}})}),
+                json.dumps({"type": "tool_use", "name": "StructuredOutput", "input": wire_responses({"opaque-1": "A"})}),
+                json.dumps({"type": "result", "structured_output": wire_responses({"opaque-1": "A"})}),
             ]
         )
         return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="provider output must not be retained")

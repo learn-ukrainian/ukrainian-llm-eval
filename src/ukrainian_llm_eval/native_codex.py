@@ -631,6 +631,8 @@ def _run_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: 
 
     if timeout <= 0:
         raise _fail("Codex CLI timeout must be positive")
+    if evidence is not None:
+        evidence("candidate_submission", adapters.submission_record(prompt))
     try:
         process = subprocess.Popen(argv, cwd=str(cwd), env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False, bufsize=0, start_new_session=True)
     except OSError as exc:
@@ -815,8 +817,7 @@ def _parse_events(stdout: str, packet: Mapping[str, Any], *, final_message: str 
             raise _fail("Codex CLI final output disagrees with its event stream")
         answer_content = final_message
     try:
-        payload = adapters._strict_json_loads(answer_content)
-        responses = adapters._extract_responses(payload, packet)
+        responses, _explanations = adapters.extract_enveloped_responses(answer_content, packet)
     except adapters.AdapterError as exc:
         return _ParsedCodexEvents(
             responses=None,
@@ -854,7 +855,7 @@ def run_codex(packet: Mapping[str, Any], config: Mapping[str, Any], condition: s
         home, cwd = Path(home_temp), Path(cwd_temp)
         home.chmod(0o700)
         cwd.chmod(0o700)
-        response_schema = adapters.response_schema(packet)
+        response_schema = adapters.response_schema(packet, answer_first=True)
         response_schema_sha256 = adapters.digest(response_schema)
         schema_path = cwd / "response-schema.json"
         schema_path.write_text(adapters.canonical(response_schema), encoding="utf-8")
