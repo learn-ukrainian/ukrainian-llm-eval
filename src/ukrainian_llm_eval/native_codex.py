@@ -38,6 +38,7 @@ from typing import Any
 
 from . import adapters
 from .candidate_outcome import CANDIDATE_RESPONSE_ERROR
+from .mcp_proxy import physical_lines
 
 CODEX_ADAPTER = "codex"
 CODEX_PROVIDER = "managed:codex-subscription"
@@ -166,7 +167,9 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
     effort = _text(checked.get("effort"), "configuration effort", max_length=32)
     if effort not in _EFFORTS:
         raise _fail("configuration effort is unsupported")
-    for field in ("timeout_seconds", "max_output_tokens", "max_tool_calls", "repeats"):
+    if checked.get("max_output_tokens") != adapters.NATIVE_OUTPUT_DEFAULT:
+        _positive(checked.get("max_output_tokens"), "configuration max_output_tokens")
+    for field in ("timeout_seconds", "max_tool_calls", "repeats"):
         _positive(checked.get(field), f"configuration {field}")
     policy = checked.get("codex_tool_policy")
     if policy is not None and policy != "reference-only":
@@ -544,7 +547,7 @@ def preflight_codex(config: Mapping[str, Any], condition: str, sources_url: str 
         "settings_sha256": _settings_hash(options.config), "request_shape_sha256": adapters.digest(_request_shape(options.config)),
         "control_receipt_sha256": adapters.digest(receipt),
         "tool_schema_sha256": adapters.digest([]), "mcp_server_identity_sha256": None,
-        "max_output_tokens_configured": options.config["max_output_tokens"], "max_output_tokens_effective": "unknown",
+        **adapters.output_limit_metadata(options.config),
     }
 
 
@@ -631,6 +634,8 @@ def _run_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: 
 
     if timeout <= 0:
         raise _fail("Codex CLI timeout must be positive")
+    if evidence is not None:
+        evidence("candidate_submission", adapters.submission_record(prompt))
     try:
         process = subprocess.Popen(argv, cwd=str(cwd), env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=False, bufsize=0, start_new_session=True)
     except OSError as exc:
@@ -756,7 +761,7 @@ def _parse_events(stdout: str, packet: Mapping[str, Any], *, final_message: str 
     turn_completed = False
     messages: list[str] = []
     usage: dict[str, int | None] = {"input_tokens": None, "output_tokens": None, "total_tokens": None, "cost_usd": None}
-    for index, line in enumerate(stdout.splitlines()):
+    for index, line in enumerate(physical_lines(stdout)):
         try:
             event = adapters._strict_json_loads(line)
         except adapters.AdapterError as exc:
@@ -806,7 +811,11 @@ def _parse_events(stdout: str, packet: Mapping[str, Any], *, final_message: str 
             raise _fail("Codex CLI emitted unsupported event")
     if session is None or not turn_started or not turn_completed or not messages:
         raise _fail("Codex CLI omitted required session, usage, or response")
-    answer_content = "".join(messages)
+    if (final_message is None and len(messages) != 1) or any(
+        adapters.has_response_envelope(message) for message in messages[:-1]
+    ):
+        raise _fail("Codex CLI did not emit a single complete answer message")
+    answer_content = messages[-1]
     if final_message is not None:
         # The explicit CLI output file separates its final answer from progress
         # messages. Bind it to the final streamed message, never search backward
@@ -815,8 +824,7 @@ def _parse_events(stdout: str, packet: Mapping[str, Any], *, final_message: str 
             raise _fail("Codex CLI final output disagrees with its event stream")
         answer_content = final_message
     try:
-        payload = adapters._strict_json_loads(answer_content)
-        responses = adapters._extract_responses(payload, packet)
+        responses, _explanations = adapters.extract_enveloped_responses(answer_content, packet)
     except adapters.AdapterError as exc:
         return _ParsedCodexEvents(
             responses=None,
@@ -854,7 +862,7 @@ def run_codex(packet: Mapping[str, Any], config: Mapping[str, Any], condition: s
         home, cwd = Path(home_temp), Path(cwd_temp)
         home.chmod(0o700)
         cwd.chmod(0o700)
-        response_schema = adapters.response_schema(packet)
+        response_schema = adapters.response_schema(packet, answer_first=True)
         response_schema_sha256 = adapters.digest(response_schema)
         schema_path = cwd / "response-schema.json"
         schema_path.write_text(adapters.canonical(response_schema), encoding="utf-8")
@@ -893,7 +901,7 @@ def run_codex(packet: Mapping[str, Any], config: Mapping[str, Any], condition: s
         else:
             assert parsed.responses is not None
             responses = parsed.responses
-    trial: dict[str, Any] = {"responses": responses, "identity": {"adapter": CODEX_ADAPTER, "harness": CODEX_HARNESS, "model": options.config["model"], "provider": CODEX_PROVIDER, "account_identity": "unknown", "session_id": parsed.session_id, "control_receipt_sha256": control_receipt_sha256, "requested_model": options.config["model"], "requested_model_alias": options.config["model"], "effective_model": "unknown", "effective_backend_model": "unknown", "requested_effort": options.config["effort"], "accepted_effort": "unknown", "effective_effort": "unknown", "cli_version": probe.version, "version_observed": probe.version, "entrypoint_sha256": probe.entrypoint_sha256, "native_runtime_sha256": probe.native_runtime_sha256, "tool_schema_sha256": adapters.digest([]), "corpus_id_sha256": None, "mcp_server_identity_sha256": None, "max_output_tokens_configured": options.config["max_output_tokens"], "max_output_tokens_effective": "unknown", "settings_sha256": _settings_hash(options.config), "request_shape_sha256": adapters.digest(_request_shape(options.config)), "response_schema_sha256": response_schema_sha256}, "metrics": {"elapsed_seconds": elapsed, **parsed.usage, "tool_calls": 0}}
+    trial: dict[str, Any] = {"responses": responses, "identity": {"adapter": CODEX_ADAPTER, "harness": CODEX_HARNESS, "model": options.config["model"], "provider": CODEX_PROVIDER, "account_identity": "unknown", "session_id": parsed.session_id, "control_receipt_sha256": control_receipt_sha256, "requested_model": options.config["model"], "requested_model_alias": options.config["model"], "effective_model": "unknown", "effective_backend_model": "unknown", "requested_effort": options.config["effort"], "accepted_effort": "unknown", "effective_effort": "unknown", "cli_version": probe.version, "version_observed": probe.version, "entrypoint_sha256": probe.entrypoint_sha256, "native_runtime_sha256": probe.native_runtime_sha256, "tool_schema_sha256": adapters.digest([]), "corpus_id_sha256": None, "mcp_server_identity_sha256": None, **adapters.output_limit_metadata(options.config), "settings_sha256": _settings_hash(options.config), "request_shape_sha256": adapters.digest(_request_shape(options.config)), "response_schema_sha256": response_schema_sha256}, "metrics": {"elapsed_seconds": elapsed, **parsed.usage, "tool_calls": 0}}
     if parsed.answer_failure_reason is not None:
         trial.update(status="failed", failure_reason=CANDIDATE_RESPONSE_ERROR)
     return trial

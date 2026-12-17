@@ -56,7 +56,12 @@ def _run_schema(packet: Mapping[str, Any]) -> str:
     return GEC_RUN_SCHEMA if packet.get("schema") == gec.GEC_PACKET_SCHEMA else MCQ_RUN_SCHEMA
 
 
-def _comparison(packet: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
+def _output_mode(config: Mapping[str, Any]) -> str:
+    return "answer-first" if adapters.is_answer_first(config) else "flat"
+
+
+def _comparison(packet: Mapping[str, Any], config: Mapping[str, Any], *,
+                preflight_checklist: bool = False) -> dict[str, Any]:
     """Stable pair constants; session identity and condition are excluded."""
     adapter_source = Path(adapters.__file__).read_bytes()
     runner_source = Path(__file__).read_bytes()
@@ -68,6 +73,8 @@ def _comparison(packet: Mapping[str, Any], config: Mapping[str, Any]) -> dict[st
         endpoint = os.environ.get(endpoint_env)
         route["endpoint_sha256"] = hashlib.sha256(endpoint.encode("utf-8")).hexdigest() if endpoint else None
     constants = {
+        "output_mode": _output_mode(config),
+        "preflight_checklist": preflight_checklist,
         "adapter": config["adapter"],
         "model": config["model"],
         "effort": config["effort"],
@@ -80,7 +87,8 @@ def _comparison(packet: Mapping[str, Any], config: Mapping[str, Any]) -> dict[st
         "prompt_implementation_sha256": hashlib.sha256(adapter_source).hexdigest(),
         "runner_implementation_sha256": hashlib.sha256(runner_source).hexdigest(),
         "mcp_proxy_implementation_sha256": hashlib.sha256(proxy_source).hexdigest(),
-        "response_schema_sha256": digest(adapters.response_schema(packet)),
+        "response_schema_sha256": digest(
+            adapters.response_schema(packet, answer_first=adapters.is_answer_first(config))),
         "packet_sha256": packet["packet_sha256"],
         "packet_schema": packet["schema"],
         "configured_tools_sha256": digest(config["tools"]),
@@ -139,7 +147,8 @@ def _empty_metrics() -> dict[str, Any]:
     }
 
 
-def _failure(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str, exc: BaseException) -> dict[str, Any]:
+def _failure(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str, exc: BaseException, *,
+             preflight_checklist: bool = False) -> dict[str, Any]:
     return {
         "schema": _run_schema(packet),
         "packet_sha256": packet["packet_sha256"],
@@ -156,8 +165,11 @@ def _failure(packet: Mapping[str, Any], config: Mapping[str, Any], condition: st
             "requested_effort": config["effort"],
             "effective_effort": "unknown",
             "session_id": None,
+            "output_mode": _output_mode(config),
+            "preflight_checklist": preflight_checklist,
+            **adapters.output_limit_metadata(config),
         },
-        "comparison": _comparison(packet, config),
+        "comparison": _comparison(packet, config, preflight_checklist=preflight_checklist),
         "metrics": _empty_metrics(),
         "failure_reason": adapters.normalized_reason(exc),
     }
@@ -171,8 +183,13 @@ def run_exam(
     sources_url: str | None = None,
     evidence: Callable[[str, Any], None] | None = None,
     request_budget: Any = None,
+    preflight_checklist: bool = False,
+    admitted_submission: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run exactly one fresh exam session under the requested condition.
+
+    ``preflight_checklist`` is for native tool preflight only. It asks a Sources
+    trial to call every configured tool; a scored study leaves it false.
 
     A malformed packet/configuration remains a caller error.  Once those are
     valid, any preflight or provider failure becomes an immutable failed trial
@@ -182,17 +199,35 @@ def run_exam(
     checked_config = validate_config(config)
     if condition not in {"closed-book", "sources"}:
         raise ExamError("condition must be closed-book or sources")
+    if not isinstance(preflight_checklist, bool) or (
+        preflight_checklist and not adapters.is_answer_first(checked_config)
+    ):
+        raise ExamError("preflight checklist must be a boolean and requires a native study adapter")
+    mode = {"output_mode": _output_mode(checked_config), "preflight_checklist": preflight_checklist}
     if evidence is not None:
-        evidence("trial_input", {"packet": checked_packet, "config": checked_config, "condition": condition})
+        evidence("trial_input", {"packet": checked_packet, "config": checked_config, "condition": condition, **mode})
     try:
         capability = preflight(checked_config, condition, sources_url)
         if evidence is not None:
             evidence("preflight", capability)
-        prompt = adapters.build_prompt(
-            checked_packet, condition, max_tool_calls=checked_config["max_tool_calls"]
+        catalog = capability.get("reference_catalog")
+        if adapters.is_answer_first(checked_config):
+            mode["reference_catalog_sha256"] = digest(catalog or [])
+        if (admitted_submission is not None
+                and mode.get("reference_catalog_sha256") != admitted_submission["reference_catalog_sha256"]):
+            raise ExamError("reference_catalog_drift")
+        prompt = adapters.submission_prompt(
+            checked_packet, checked_config, condition, catalog, preflight_checklist=preflight_checklist
         )
+        prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        if admitted_submission is not None and prompt_sha256 != admitted_submission["prompt_sha256"]:
+            raise ExamError("admitted_prompt_drift")
         if evidence is not None:
-            evidence("prompt", {"text": prompt, "response_schema": adapters.response_schema(checked_packet)})
+            evidence("prompt", {
+                "text": prompt, "sha256": prompt_sha256, **mode,
+                "response_schema": adapters.response_schema(
+                    checked_packet, answer_first=adapters.is_answer_first(checked_config)),
+            })
         evidence_options = {"evidence": evidence} if evidence is not None else {}
         if checked_config["adapter"] == "claude":
             if request_budget is not None:
@@ -306,6 +341,7 @@ def run_exam(
                 identity["request_budget_receipt_sha256"] = digest(budget_receipt)
             identity["preflight_tool_schema_sha256"] = capability["tool_schema_sha256"]
             identity["preflight_mcp_server_identity_sha256"] = capability["mcp_server_identity_sha256"]
+            identity.update(mode)
             failure = {
                 "schema": _run_schema(checked_packet),
                 "packet_sha256": checked_packet["packet_sha256"],
@@ -313,7 +349,7 @@ def run_exam(
                 "status": "failed",
                 "responses": dict(trial["responses"]),
                 "identity": identity,
-                "comparison": _comparison(checked_packet, checked_config),
+                "comparison": _comparison(checked_packet, checked_config, preflight_checklist=preflight_checklist),
                 "metrics": dict(trial["metrics"]),
                 "failure_reason": trial["failure_reason"],
             }
@@ -324,7 +360,8 @@ def run_exam(
         budget_receipt = None
         if request_budget is not None:
             budget_receipt = request_budget.finalize("failed")
-        failure = _failure(checked_packet, checked_config, condition, exc)
+        failure = _failure(checked_packet, checked_config, condition, exc, preflight_checklist=preflight_checklist)
+        failure["identity"].update(mode)
         if budget_receipt is not None:
             failure["identity"]["request_budget_receipt_sha256"] = digest(budget_receipt)
         if evidence is not None:
@@ -336,6 +373,7 @@ def run_exam(
         identity["request_budget_receipt_sha256"] = digest(budget_receipt)
     identity["preflight_tool_schema_sha256"] = capability["tool_schema_sha256"]
     identity["preflight_mcp_server_identity_sha256"] = capability["mcp_server_identity_sha256"]
+    identity.update(mode)
     return {
         "schema": _run_schema(checked_packet),
         "packet_sha256": checked_packet["packet_sha256"],
@@ -343,6 +381,6 @@ def run_exam(
         "status": "ok",
         "responses": trial["responses"],
         "identity": identity,
-        "comparison": _comparison(checked_packet, checked_config),
+        "comparison": _comparison(checked_packet, checked_config, preflight_checklist=preflight_checklist),
         "metrics": dict(trial["metrics"]),
     }

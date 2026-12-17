@@ -4,6 +4,7 @@ import json
 import subprocess
 
 import pytest
+from answer_first_fixtures import wire_responses
 
 from ukrainian_llm_eval import adapters
 
@@ -11,8 +12,9 @@ from ukrainian_llm_eval import adapters
 def _events():
     return [
         {"type": "system", "subtype": "init", "model": "claude-fixture[1m]", "tools": [], "session_id": "fresh"},
-        {"type": "assistant", "message": {"model": "claude-fixture", "content": []}, "session_id": "fresh"},
-        {"type": "result", "is_error": False, "session_id": "fresh", "result": '{"responses":{"q":"A"}}',
+        {"type": "assistant", "message": {"model": "claude-fixture", "content": [
+            {"type": "tool_use", "name": "StructuredOutput", "input": wire_responses({"q": "A"})}]}, "session_id": "fresh"},
+        {"type": "result", "is_error": False, "session_id": "fresh", "structured_output": wire_responses({"q": "A"}),
          "modelUsage": {"claude-fixture[1m]": {"canonicalModel": "claude-fixture", "contextWindow": 1000000}}},
     ]
 
@@ -32,7 +34,7 @@ def test_native_context_selector_records_requested_and_canonical_models(monkeypa
     monkeypatch.setattr(adapters, "_claude_capabilities", lambda *a, **k: ("claude", "fixture"))
     monkeypatch.setattr(adapters, "_run_claude_process", lambda *a, **k:
                         subprocess.CompletedProcess([], 0, _stream(_events()), ""))
-    monkeypatch.setattr(adapters, "response_schema", lambda p: {})
+    monkeypatch.setattr(adapters, "response_schema", lambda p, **k: {})
     trial = adapters.run_claude(_packet(), config, "closed-book", sources_url=None, prompt="Synthetic")
     assert trial["identity"]["requested_model"] == "claude-fixture[1m]"
     assert trial["identity"]["effective_model"] == "claude-fixture"

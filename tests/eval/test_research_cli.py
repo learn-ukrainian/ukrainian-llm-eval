@@ -180,3 +180,137 @@ def test_cli_research_rejects_frozen_admission_command_before_creating_candidate
     assert result.returncode == 2
     assert not root.exists()
     assert "candidate-evidence" not in result.stdout + result.stderr
+
+
+def test_cli_native_output_default_is_frozen_and_read_by_run_research(monkeypatch, tmp_path):
+    """Catches a research command that drops or cannot read the native policy (#67)."""
+    import ukrainian_llm_eval.__main__ as cli
+    from ukrainian_llm_eval import scheduling
+
+    packets, plans, manifest, _plan, configs = inputs()
+    spec = {name: manifest[name] for name in ("protocol_sha256", "suites", "routes", "scorer_sha256",
+                                             "tool_policy_sha256", "repeats", "new_spend_cap_micro_usd")}
+    out_manifest, out_plan = tmp_path / "manifest.json", tmp_path / "plan.json"
+    argv = ("plan-research", "--specification", tmp_path / "specification.json",
+            "--manifest", out_manifest, "--execution-plan", out_plan)
+    del spec["suites"][0]["limits"]["max_output_tokens"]
+    write(tmp_path / "specification.json", spec)
+    assert invoke(*argv, cwd=tmp_path).returncode == 2
+    assert not out_manifest.exists() and not out_plan.exists()
+    spec["suites"][0]["limits"]["max_output_tokens"] = "native-default"
+    write(tmp_path / "specification.json", spec)
+    result = invoke(*argv, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    for name, value in (("packet.json", packets["ulp"]), ("segments.json", plans["ulp"]),
+                        ("config.json", configs["fixture"]), ("spec.json", {}), ("authorization.json", {})):
+        write(tmp_path / name, value)
+    runtime = write(tmp_path / "runtime.json", {
+        "schema": "ukrainian-llm-eval.research-runtime-inputs.v1", "packets": {"ulp": "packet.json"},
+        "segment_plans": {"ulp": "segments.json"}, "configs": {"fixture": "config.json"}})
+    specs = write(tmp_path / "specs.json", {
+        "schema": "ukrainian-llm-eval.research-admission-specs.v1", "routes": {"fixture": "spec.json"}})
+    authorizations = write(tmp_path / "authorizations.json", {
+        "schema": "ukrainian-llm-eval.research-operator-authorizations.v1", "routes": {"fixture": "authorization.json"}})
+    seen = []
+
+    def run_research(_packets, _plans, frozen, plan, configs, *_args, **_kwargs):
+        seen.append((frozen, scheduling._research_config(configs["fixture"], frozen["suites"][0], frozen["repeats"])))
+        return iter(())
+
+    monkeypatch.setattr(cli, "run_research", run_research)
+    cli.execute(cli.parser().parse_args([
+        "run-research", "--inputs", str(runtime), "--manifest", str(out_manifest), "--execution-plan", str(out_plan),
+        "--execution-root", str(tmp_path / "root"), "--admission-specs", str(specs),
+        "--operator-authorizations", str(authorizations)]))
+    frozen, effective = seen[0]
+    assert frozen["suites"][0]["limits"]["max_output_tokens"] == "native-default"
+    assert effective["max_output_tokens"] == "native-default"
+
+
+@pytest.mark.parametrize("drift", [None, "catalog", "prompt", "receipt"])
+def test_native_research_binds_measured_submission_before_candidate_and_on_resume(monkeypatch, tmp_path, drift):
+    """A changed same-size catalog, prompt, or missing receipt binding cannot start a candidate."""
+    import hashlib
+
+    from test_research_scheduling import admit
+
+    from ukrainian_llm_eval import adapters, runner, scheduling
+    from ukrainian_llm_eval.benchmark_manifest import build_execution_plan, build_experiment_manifest
+    from ukrainian_llm_eval.core import digest
+    from ukrainian_llm_eval.evidence import EvidenceStore
+    from ukrainian_llm_eval.execution import route_fingerprint
+
+    packets, plans, base, _, configs = inputs()
+    url = "https://reference.invalid/mcp"
+    configs["fixture"]["tools"] = ["verify_words"]
+    route = base["routes"][0]
+    route.update(config_sha256=digest(configs["fixture"]), route_sha256=route_fingerprint(configs["fixture"], url))
+    manifest = build_experiment_manifest(base["protocol_sha256"], base["suites"], [route],
+                                         scorer_sha256=base["scorer_sha256"], tool_policy_sha256=base["tool_policy_sha256"])
+    plan = build_execution_plan(manifest)
+    catalog = [{"name": "verify_words", "inputSchema": {"description": "one"}}]
+    original_prompt = adapters.submission_prompt
+    launched, probed = [], {}
+
+    monkeypatch.setattr(adapters, "discover_reference_catalog",
+                        lambda _config, condition, _url: catalog if condition == "sources" else None)
+
+    def preflight(_config, condition, _url):
+        observed = catalog if condition == "sources" else []
+        if condition == "sources" and drift == "catalog":
+            observed = [{"name": "verify_words", "inputSchema": {"description": "two"}}]
+        if condition == "sources" and drift == "prompt":
+            def rewrite(*args, **kwargs):
+                prompt = original_prompt(*args, **kwargs)
+                return ("X" if prompt[0] != "X" else "Y") + prompt[1:]
+            monkeypatch.setattr(adapters, "submission_prompt", rewrite)
+        return {"reference_catalog": observed, "tool_schema_sha256": digest(observed),
+                "mcp_server_identity_sha256": None}
+
+    def candidate(packet, _config, condition, *, prompt, **_kwargs):
+        launched.append((condition, prompt.encode("utf-8")))
+        return {"responses": {item["id"]: "A" for item in packet["items"]},
+                "identity": {"session_id": f"fixture-{len(launched)}"},
+                "metrics": {"tool_calls": 0, "cost_usd": None}}
+
+    def probe(*args, **kwargs):
+        binding = kwargs["execution_binding"]
+        if drift == "receipt" and binding["condition"] == "sources":
+            kwargs["execution_binding"] = {key: value for key, value in binding.items() if key != "native_submission"}
+        result, receipt = admit(*args, **kwargs)
+        probed[receipt["attempt_id"]] = (receipt, kwargs["request"])
+        return result, receipt
+
+    probe.prepare = admit.prepare
+    monkeypatch.setattr(runner, "preflight", preflight)
+    monkeypatch.setattr(adapters, "run_claude", candidate)
+    root = tmp_path / "research"
+    args = packets, plans, manifest, plan, configs, root
+    options = {"admission_probe": probe, "sources_urls": {"fixture": url}}
+    progress = list(scheduling.run_research(*args, **options))
+    if drift is not None:
+        assert progress[-1] == {"status": "stopped", "reason": {
+            "catalog": "reference_catalog_drift", "prompt": "admitted_prompt_drift", "receipt": "admission_failed",
+        }[drift]}
+        assert launched and all(condition == "closed-book" for condition, _ in launched)
+    else:
+        assert len(progress) == 6 and len(launched) == 12
+        store = EvidenceStore(root / "evidence")
+        for cell in plan["cells"]:
+            for attempt in cell["segments"]:
+                session = store.verify(attempt["attempt_id"])
+                context = session["metadata"]["segment_context"]
+                receipt, request = probed[context["admission_attempt_id"]]
+                index = int(session["result"]["identity"]["session_id"].removeprefix("fixture-")) - 1
+                condition, submitted = launched[index]
+                assert context["admission_receipt_sha256"] == digest(receipt)
+                assert request["requirements"]["input_utf8_bytes"] == len(submitted)
+                assert receipt["metadata"]["execution_binding"]["native_submission"] == {
+                    "prompt_sha256": hashlib.sha256(submitted).hexdigest(),
+                    "reference_catalog_sha256": digest(catalog if condition == "sources" else []),
+                }
+        monkeypatch.setattr(adapters, "discover_reference_catalog",
+                            lambda *_: pytest.fail("completed attempts must use preserved admission evidence"))
+        assert list(scheduling.run_research(*args, **options, resume=True)) == progress
+        assert len(launched) == len(probed) == 12

@@ -7,6 +7,7 @@ AGY's hook and the parent MCP bridge independently limit reference calls.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import shlex
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from . import adapters
-from .mcp_proxy import Bridge
+from .mcp_proxy import Bridge, physical_lines
 
 PROVIDER = "managed:antigravity-subscription"
 AUTH_FILE = "antigravity-oauth-token"
@@ -131,13 +132,19 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
     tools, identity = adapters._mcp_list_tools(str(sources_url), checked["timeout_seconds"]) if condition == "sources" else ([], None)
     if condition == "sources" and not set(checked["tools"]) <= {tool["name"] for tool in tools}:
         raise adapters.AdapterError("AGY Sources tool capability unavailable")
-    return {"schema": "zno-nmt.capability.v1", "adapter": "agy", "condition": condition,
+    catalog = {"reference_catalog": adapters.reference_catalog(tools, checked["tools"])} if condition == "sources" else {}
+    return {**catalog, "schema": "zno-nmt.capability.v1", "adapter": "agy", "condition": condition,
             "requested_model": checked["model"], "requested_effort": checked["effort"],
             "binary_sha256": binary_hash, "native_controls_sha256": control_hash(checked, condition),
             "tools_sha256": adapters.digest(checked["tools"]), "tool_schema_sha256": adapters.digest(tools),
             "mcp_server_identity_sha256": identity,
             "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,
-            "capability": "native-agy-reference-gated", "max_output_tokens_effective": "unknown"}
+            "capability": "native-agy-reference-gated", **adapters.output_limit_metadata(checked)}
+
+
+def input_frame(prompt: str) -> str:
+    """Wrap the logical prompt in AGY's stream-json user event; adds no instructions."""
+    return '{"event":"user","message":{"content":' + json.dumps(prompt, ensure_ascii=False) + "}}\n"
 
 
 class ReferenceServer:
@@ -220,7 +227,7 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
                  hook_receipts: list[dict[str, Any]], calls: list[dict[str, Any]]) -> dict[str, Any]:
     if not hook_receipts or any(receipt.get("decision") != "allow" for receipt in hook_receipts):
         raise adapters.AdapterError("tool_policy_error")
-    events = [adapters._strict_json_loads(line) for line in stdout.splitlines() if line.strip()]
+    events = [adapters._strict_json_loads(line) for line in physical_lines(stdout) if line.strip(" \t")]
     if not events or any(not isinstance(event, dict) for event in events):
         raise adapters.AdapterError("AGY native response missing")
     if events[0].get("event") != "init" or events[-1].get("event") != "result":
@@ -228,7 +235,7 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
     init = events[0]["init"]
     if init.get("model") != config["model"] or init.get("agent") != PROFILE_NAME:
         raise adapters.AdapterError("AGY native model or agent drift")
-    schema = adapters.response_schema(packet)
+    schema = adapters.response_schema(packet, answer_first=True)
     if init.get("json_schema") != schema:
         raise adapters.AdapterError("AGY native schema drift")
     steps: dict[int, dict[str, Any]] = {}
@@ -257,13 +264,14 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
             or final.get("status") != "SUCCESS" or final.get("error") or final.get("num_turns") != 1
             or final.get("json_schema") != schema):
         raise adapters.AdapterError("AGY final response invalid")
-    responses = adapters._extract_responses(final.get("structured_output"), packet)
+    submission = adapters.extract_enveloped_responses(final.get("structured_output"), packet)
     finish = [receipt for receipt in hook_receipts if receipt.get("call", {}).get("name") == "finish"]
     refs = [receipt for receipt in hook_receipts if receipt.get("call", {}).get("name") == "call_mcp_tool"]
     if len(finish) != 1 or len(hook_receipts) != len(refs) + 1 or hook_receipts[-1] != finish[0]:
         raise adapters.AdapterError("AGY hook evidence incomplete")
     args = finish[0]["call"].get("args", {})
-    if {key: value for key, value in args.items() if key not in {"toolSummary", "toolAction"}} != final["structured_output"]:
+    finished = {key: value for key, value in args.items() if key not in {"toolSummary", "toolAction"}}
+    if finished != final["structured_output"] or adapters.extract_enveloped_responses(finished, packet) != submission:
         raise adapters.AdapterError("AGY native structured evidence mismatch")
     native_refs = [step for step in steps.values() if step.get("step_type") == "tool"]
     if len(native_refs) != len(calls) or len(refs) != len(calls) or len(calls) > config["max_tool_calls"]:
@@ -285,7 +293,7 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
     metrics = {name: usage.get(name) for name in ("input_tokens", "output_tokens", "total_tokens")}
     if any(type(value) is not int or value < 0 for value in metrics.values()):
         raise adapters.AdapterError("AGY usage unavailable")
-    return {"responses": responses, "session_id": session, "metrics": {**metrics, "cost_usd": None, "tool_calls": len(calls)}}
+    return {"responses": submission[0], "session_id": session, "metrics": {**metrics, "cost_usd": None, "tool_calls": len(calls)}}
 
 
 def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str, *, sources_url: str | None,
@@ -320,16 +328,11 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
         (native / "hooks.json").write_text(adapters.canonical({"evaluator-gate": {"PreToolUse": [
             {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 5}]}]}}))
         schema_path = root / "response-schema.json"
-        schema_path.write_text(adapters.canonical(adapters.response_schema(packet)))
+        schema_path.write_text(adapters.canonical(adapters.response_schema(packet, answer_first=True)))
         with ReferenceServer(checked, condition, sources_url, deadline, evidence) as reference:
             if condition == "sources":
                 (native / "mcp_config.json").write_text(adapters.canonical({"mcpServers": {"sources": {
                     "serverUrl": reference.url, "headers": {"Authorization": "Bearer " + reference.token}}}}))
-                tools, _identity = adapters._mcp_list_tools(str(sources_url), checked["timeout_seconds"])
-                catalog = [tool for tool in tools if tool["name"] in checked["tools"]]
-                prompt += ("\nTrusted reference catalog follows. Use call_mcp_tool with ServerName=sources, "
-                           "ToolName and Arguments matching a schema, and required toolSummary/toolAction metadata. "
-                           "No filesystem schema lookup is needed.\n" + adapters.canonical(catalog))
             argv = [binary, "--input-format", "stream-json", "--output-format", "stream-json",
                     "--agent", PROFILE_NAME, "--model", checked["model"], "--effort", checked["effort"],
                     "--json-schema", str(schema_path), "--disable-slash-commands",
@@ -342,11 +345,15 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
             if remaining <= 0:
                 raise adapters.AdapterError("AGY timeout before candidate execution")
             result = adapters._run_claude_process(argv, cwd=workspace, env=env,
-                prompt=adapters.canonical({"event": "user", "message": {"content": prompt}}) + "\n",
+                prompt=input_frame(prompt),
                 timeout=remaining, evidence=evidence)
             if evidence is not None:
                 evidence("cli_result", {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
-            receipts = [adapters._strict_json_loads(line) for line in gate.with_suffix(".jsonl").read_text().splitlines()] if gate.with_suffix(".jsonl").exists() else []
+            journal = gate.with_suffix(".jsonl")
+            journal_text = journal.read_text() if journal.exists() else ""
+            if evidence is not None:
+                evidence("agy_hook_receipts_raw", {"text": journal_text})
+            receipts = [adapters._strict_json_loads(line) for line in physical_lines(journal_text)]
             if evidence is not None:
                 evidence("agy_hook_receipts", receipts)
             if result.returncode or reference.error is not None or len(result.stdout.encode()) > MAX_BYTES:
@@ -361,8 +368,7 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
                     "effective_model": checked["model"], "requested_effort": checked["effort"],
                     "effective_effort": "unknown", "binary_sha256": binary_hash,
                     "native_controls_sha256": control_hash(checked, condition),
-                    "max_output_tokens_configured": checked["max_output_tokens"],
-                    "max_output_tokens_effective": "unknown", "g1_credit_fallback": False,
+                    **adapters.output_limit_metadata(checked), "g1_credit_fallback": False,
                     "auxiliary_title_generation": "native-harness-metadata; not candidate output",
                     "tool_schema_sha256": adapters.digest(checked["tools"] if condition == "sources" else []),
                     "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,

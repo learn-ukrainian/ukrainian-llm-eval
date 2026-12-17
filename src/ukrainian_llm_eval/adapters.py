@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .gec import GEC_PACKET_SCHEMA
-from .mcp_proxy import REFERENCE_TOOLS
+from .mcp_proxy import REFERENCE_TOOLS, physical_lines
 
 
 class AdapterError(ValueError):
@@ -42,6 +42,9 @@ _SERVER_IDENTITY_SAFE_KEYS = _SERVER_IDENTITY_HASH_KEYS | frozenset({"sources_db
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOOL_POLICY_ERROR = "tool_policy_error"
 _TOOL_LIMIT_ERROR = "tool_limit_error"
+# Only the native study adapters use the answer-first envelope. Direct API and
+# compatibility adapters keep the flat answer map in prompt, schema and parser.
+ANSWER_FIRST_ADAPTERS = frozenset({"claude", "codex", "agy", "cursor"})
 _CLAUDE_FLAGS = frozenset(
     {
         "--restricted",
@@ -77,7 +80,7 @@ def _tool_ref(name: str) -> str:
 
 def normalized_reason(exc: BaseException) -> str:
     """Keep failures useful without exporting command output or credentials."""
-    if str(exc) in {_TOOL_POLICY_ERROR, _TOOL_LIMIT_ERROR}:
+    if str(exc) in {_TOOL_POLICY_ERROR, _TOOL_LIMIT_ERROR, "reference_catalog_drift", "admitted_prompt_drift"}:
         return str(exc)
     if exc.__class__.__name__ == "RequestBudgetError":
         return "request_budget_error"
@@ -104,6 +107,41 @@ def normalized_reason(exc: BaseException) -> str:
         if token in text:
             return token + "_error"
     return "adapter_error"
+
+
+# Explicit ``max_output_tokens`` selection that leaves the native CLI's own limit in place.
+NATIVE_OUTPUT_DEFAULT = "native-default"
+
+
+def validate_output_limit(value: Any, *, native: bool) -> None:
+    """Accept a positive integer, or the explicit native default on a native study adapter."""
+    if native and value == NATIVE_OUTPUT_DEFAULT:
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise AdapterError("configuration max_output_tokens must be positive")
+
+
+def output_limit_metadata(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the configured value, what was sent to the CLI, and the unobserved effective limit apart."""
+    if config["adapter"] not in ANSWER_FIRST_ADAPTERS:
+        return {}
+    configured = config["max_output_tokens"]
+    if configured == NATIVE_OUTPUT_DEFAULT:
+        requested, mechanism = None, "runtime-default"
+    elif config["adapter"] == "claude":
+        requested, mechanism = configured, "environment-requested"
+    else:
+        requested, mechanism = None, "numeric-metadata-not-forwarded"
+    return {
+        "max_output_tokens_configured": configured,
+        "max_output_tokens_requested": requested,
+        "max_output_tokens_mechanism": mechanism,
+        "max_output_tokens_effective": "unknown",
+    }
+
+
+def is_answer_first(config: Mapping[str, Any]) -> bool:
+    return config["adapter"] in ANSWER_FIRST_ADAPTERS
 
 
 def _require_exact_keys(value: Mapping[str, Any], allowed: set[str], label: str) -> None:
@@ -173,7 +211,8 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
     effort = config.get("effort")
     if effort is not None and (not isinstance(effort, str) or not effort.strip()):
         raise AdapterError("configuration effort must be string or null")
-    for field in ("timeout_seconds", "max_output_tokens", "max_tool_calls", "repeats"):
+    validate_output_limit(config.get("max_output_tokens"), native=adapter == "claude")
+    for field in ("timeout_seconds", "max_tool_calls", "repeats"):
         value = config.get(field)
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise AdapterError(f"configuration {field} must be positive")
@@ -311,7 +350,7 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
     }
     if checked["adapter"] == "claude":
         _binary, version = _claude_capabilities(checked, needs_sources=condition == "sources")
-        capability.update(capability="native-claude-restricted", cli_version=version)
+        capability.update(capability="native-claude-restricted", cli_version=version, **output_limit_metadata(checked))
     else:
         endpoint = os.environ.get(str(checked["endpoint_env"]), "")
         if not endpoint:
@@ -323,6 +362,8 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
         available = {str(item.get("name", "")) for item in tools}
         if not expected.issubset(available):
             raise AdapterError("Sources MCP does not expose configured tools")
+        if checked["adapter"] == "claude":
+            capability["reference_catalog"] = reference_catalog(tools, checked["tools"])
         capability["tool_schema_sha256"] = digest(tools)
         capability["mcp_server_identity_sha256"] = identity
     else:
@@ -331,8 +372,53 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
     return capability
 
 
+def reference_catalog(tools: Any, configured: list[str]) -> list[dict[str, Any]]:
+    """Return the configured tools, in configured order, with their exact input schemas."""
+    if not isinstance(tools, list):
+        raise AdapterError("MCP tool schema listing is invalid")
+    indexed: dict[str, dict[str, Any]] = {}
+    for tool in tools:
+        if (not isinstance(tool, Mapping) or not isinstance(tool.get("name"), str)
+                or not isinstance(tool.get("inputSchema"), Mapping) or tool["name"] in indexed):
+            raise AdapterError("MCP tool schema is invalid or duplicated")
+        indexed[tool["name"]] = {"name": tool["name"], "inputSchema": dict(tool["inputSchema"])}
+    if not set(configured) <= indexed.keys():
+        raise AdapterError("Sources MCP does not expose configured tools")
+    return [indexed[name] for name in configured]
+
+
+def discover_reference_catalog(
+    config: Mapping[str, Any], condition: str, sources_url: str | None
+) -> list[dict[str, Any]] | None:
+    """List the catalog a native Sources prompt will carry; contact nothing otherwise."""
+    if condition != "sources" or not is_answer_first(config) or not config["tools"]:
+        return None  # a Sources cell without tools has nothing to list and fails preflight
+    _condition_policy(config, condition, sources_url)
+    tools, _identity = _mcp_list_tools(str(sources_url), config["timeout_seconds"])
+    return reference_catalog(tools, config["tools"])
+
+
+def submission_prompt(
+    packet: Mapping[str, Any], config: Mapping[str, Any], condition: str,
+    catalog: list[dict[str, Any]] | None = None, *, preflight_checklist: bool = False,
+) -> str:
+    """Build the logical prompt a trial submits, so sizing and execution cannot differ."""
+    limit = config["max_tool_calls"]
+    if not is_answer_first(config):
+        if preflight_checklist:
+            raise AdapterError("preflight checklist requires a native study adapter configuration")
+        return build_prompt(packet, condition, max_tool_calls=limit)
+    if condition == "sources" and config["tools"] and not catalog:
+        raise AdapterError("native Sources prompt requires its reference tool catalog")
+    return build_prompt(packet, condition, max_tool_calls=limit, answer_first=True,
+                        catalog=catalog if condition == "sources" else None,
+                        preflight_checklist=preflight_checklist)
+
+
 def build_prompt(
-    packet: Mapping[str, Any], condition: str, *, max_tool_calls: int | None = None
+    packet: Mapping[str, Any], condition: str, *, max_tool_calls: int | None = None,
+    answer_first: bool = False, catalog: list[dict[str, Any]] | None = None,
+    preflight_checklist: bool = False,
 ) -> str:
     """Create the shared, gold-free prompt used by each fresh trial."""
     if condition == "closed-book":
@@ -360,7 +446,11 @@ def build_prompt(
         task = (
             "You are performing Ukrainian grammatical-error correction. For every opaque item id, return exactly one "
             "corrected Ukrainian sentence while preserving the original meaning. If no correction is needed, return "
-            "the original sentence unchanged. Do not explain or annotate edits. "
+            "the original sentence unchanged. "
+        )
+        task += (
+            "Do not annotate edits in the answer field. " if answer_first else
+            "Do not explain or annotate edits. "
             "Return only JSON matching the response schema: {\"responses\":{\"id\": string | null}}. "
         )
         packet_label = "SENTENCE PACKET:"
@@ -369,12 +459,36 @@ def build_prompt(
             "You are taking a Ukrainian exam. Answer every opaque item id exactly once. "
             "For single-choice items, respond with exactly one listed option id. "
             "For matching items, map every row id to a listed option id. "
+        )
+        task += (
+            "Never answer with free-form counts, prose, or values that are not option ids. " if answer_first else
             "Never return free-form counts, prose, or values that are not option ids. "
             "Do not explain your reasoning. Return only JSON matching the response schema: "
             "{\"responses\":{\"id\": string | object | null}}. "
         )
         packet_label = "QUESTION PACKET (contains no answers or scoring key):"
-    return task + policy + "\n\n" + packet_label + "\n" + canonical(packet)
+    if not answer_first:
+        return task + policy + "\n\n" + packet_label + "\n" + canonical(packet)
+    task += (
+        'Return only JSON: {"responses":{"id":{"answer":<answer or null>,"explanation":<string>}}}. '
+        'For each item, give the final answer FIRST in "answer", then a short, nonblank explanation in '
+        'the separate "explanation" field, citing Sources if used. Only answers are scored; explanations '
+        "are unscored review evidence. Use exactly the packet ids and exactly these two fields in this order. "
+    )
+    catalog_text = ""
+    if catalog:
+        if preflight_checklist:
+            policy += (
+                " This is a tool preflight. Call every one of these reference tools at least once with "
+                "schema-valid arguments before answering: " + ", ".join(tool["name"] for tool in catalog) + "."
+            )
+        policy += (
+            " Call the listed tools through the runtime's reference dispatcher, selecting the Sources server and "
+            "supplying native tool metadata where the runtime requires them. No filesystem schema lookup is needed."
+        )
+        catalog_text = "\n\nTRUSTED REFERENCE CATALOG:\n" + canonical(catalog)
+    return (task + policy + catalog_text + "\n\nRESPONSE SCHEMA:\n"
+            + canonical(response_schema(packet, answer_first=True)) + "\n\n" + packet_label + "\n" + canonical(packet))
 
 
 def _mcq_option_ids(item: Mapping[str, Any]) -> list[str]:
@@ -390,7 +504,24 @@ def _mcq_string_schema(option_ids: list[str]) -> dict[str, Any]:
     return {"type": "string"}
 
 
-def response_schema(packet: Mapping[str, Any]) -> dict[str, Any]:
+def response_schema(packet: Mapping[str, Any], *, answer_first: bool = False) -> dict[str, Any]:
+    """Return the flat answer schema, or the native answer-first envelope around it."""
+    schema = _flat_response_schema(packet)
+    if answer_first:
+        responses = schema["properties"]["responses"]
+        responses["properties"] = {
+            item_id: {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["answer", "explanation"],
+                "properties": {"answer": answer, "explanation": {"type": "string", "pattern": "\\S"}},
+            }
+            for item_id, answer in responses["properties"].items()
+        }
+    return schema
+
+
+def _flat_response_schema(packet: Mapping[str, Any]) -> dict[str, Any]:
     items = [item for item in packet.get("items", []) if isinstance(item, Mapping) and "id" in item]
     ids = [str(item["id"]) for item in items]
     if packet.get("schema") == GEC_PACKET_SCHEMA:
@@ -450,7 +581,7 @@ def response_schema(packet: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _child_env(max_output_tokens: int) -> dict[str, str]:
+def _child_env(max_output_tokens: int | str) -> dict[str, str]:
     allowed = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "TERM", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
     env = {key: value for key, value in os.environ.items() if key in allowed}
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
@@ -461,14 +592,16 @@ def _child_env(max_output_tokens: int) -> dict[str, str]:
     # Claude's native limit is an environment control.  The version probe
     # cannot attest that a particular CLI build honored it, so receipts retain
     # that distinction as configured rather than observed.
-    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_output_tokens)
+    # The native default sends no override; an ambient one is never inherited.
+    if max_output_tokens != NATIVE_OUTPUT_DEFAULT:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_output_tokens)
     return env
 
 
 def _parse_sse_or_json(raw: bytes) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="strict")
     candidates = [text]
-    candidates.extend(line[5:].strip() for line in text.splitlines() if line.startswith("data:"))
+    candidates.extend(line[5:].strip(" \t") for line in physical_lines(text) if line.startswith("data:"))
     for candidate in reversed(candidates):
         try:
             value = _strict_json_loads(candidate)
@@ -499,6 +632,15 @@ def _strict_json_loads(text: str) -> Any:
         raise
     except json.JSONDecodeError as exc:
         raise AdapterError("provider JSON is invalid") from exc
+
+
+def has_response_envelope(text: str) -> bool:
+    """Distinguish a prior answer submission from native CLI commentary."""
+    try:
+        value = _strict_json_loads(text)
+    except AdapterError:
+        return False
+    return isinstance(value, Mapping) and "responses" in value
 
 
 def _mcp_request(url: str, payload: Mapping[str, Any], timeout: int, session_id: str | None = None) -> tuple[dict[str, Any], str | None]:
@@ -664,9 +806,34 @@ def _extract_responses(value: Any, packet: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def extract_enveloped_responses(
+    value: Any, packet: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Validate an answer-first submission and return (flat answers, raw explanations).
+
+    Objects must come from ``_strict_json_loads`` so duplicate keys were already
+    rejected and field order is the order on the wire. Nothing is repaired, and
+    only the flat answer map may reach saved responses or a scorer.
+    """
+    if isinstance(value, str):
+        value = _strict_json_loads(value)
+    if not isinstance(value, Mapping) or set(value) != {"responses"} or not isinstance(value["responses"], Mapping):
+        raise AdapterError("provider response schema mismatch")
+    answers: dict[str, Any] = {}
+    explanations: dict[str, str] = {}
+    for item_id, envelope in value["responses"].items():
+        if not isinstance(envelope, Mapping) or list(envelope) != ["answer", "explanation"]:
+            raise AdapterError("provider response envelope fields or order mismatch")
+        explanation = envelope["explanation"]
+        if not isinstance(explanation, str) or not explanation.strip():
+            raise AdapterError("provider response explanation is blank or invalid")
+        answers[item_id], explanations[item_id] = envelope["answer"], explanation
+    return _extract_responses({"responses": answers}, packet), explanations
+
+
 def _claude_context_model_mapping(stdout: str) -> dict[str, str]:
     """Resolve a context selector only when native terminal metadata attests it."""
-    events = [_strict_json_loads(line) for line in stdout.splitlines()]
+    events = [_strict_json_loads(line) for line in physical_lines(stdout)]
     initial = {event.get("model") for event in events if isinstance(event, Mapping)
                and event.get("type") == "system" and event.get("subtype") == "init"
                and isinstance(event.get("model"), str)}
@@ -690,23 +857,38 @@ def _claude_context_model_mapping(stdout: str) -> dict[str, str]:
 
 
 def _parse_stream_json(
-    stdout: str, packet: Mapping[str, Any], tools: set[str], max_tools: int
+    stdout: str, packet: Mapping[str, Any], tools: set[str], max_tools: int, *, answer_first: bool = False
 ) -> tuple[dict[str, Any], str, int, dict[str, int | float | None]]:
     result_text: str | None = None
+    submissions: list[Any] = []
     structured_output: Mapping[str, Any] | None = None
     observed_models: set[str] = set()
     observed_tools: list[str] = []
     init_seen = False
+    result_seen = False
     usage: dict[str, int | float | None] = {"input_tokens": None, "output_tokens": None, "total_tokens": None, "cost_usd": None}
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         try:
             event = _strict_json_loads(line)
         except AdapterError as exc:
             raise AdapterError("CLI emitted invalid stream JSON") from exc
         if not isinstance(event, Mapping):
             raise AdapterError("CLI emitted invalid stream event")
+        if answer_first:
+            if result_seen:
+                raise AdapterError("CLI emitted an event after the terminal result")
+            if event.get("type") == "result":
+                if (not init_seen or len(submissions) != 1
+                        or event.get("subtype", "success") != "success"
+                        or event.get("is_error", False) is not False):
+                    raise AdapterError("CLI terminal result is invalid")
+                if "result" in event and not isinstance(event["result"], str):
+                    raise AdapterError("CLI terminal result text is invalid")
+                result_seen = True
         structured = event.get("structured_output")
         if isinstance(structured, Mapping):
+            if answer_first and (event.get("type") != "result" or structured_output is not None):
+                raise AdapterError("CLI structured response is duplicated or misplaced")
             structured_output = structured
         model = event.get("model")
         if model is None and isinstance(event.get("message"), Mapping):
@@ -733,6 +915,7 @@ def _parse_stream_json(
                     if not isinstance(name, str):
                         raise AdapterError("CLI emitted malformed tool call")
                     if name == "StructuredOutput":
+                        submissions.append(block.get("input"))
                         continue
                     observed_tools.append(name)
         if event.get("type") == "tool_use":
@@ -740,6 +923,7 @@ def _parse_stream_json(
             if not isinstance(name, str):
                 raise AdapterError("CLI emitted malformed tool call")
             if name == "StructuredOutput":
+                submissions.append(event.get("input"))
                 continue
             observed_tools.append(name)
         if event.get("type") == "result" and isinstance(event.get("result"), str):
@@ -775,14 +959,24 @@ def _parse_stream_json(
             if packet.get("schema") == GEC_PACKET_SCHEMA:
                 raise
             raise AdapterError("CLI response is not JSON") from exc
-    return _extract_responses(payload, packet), next(iter(observed_models), "unknown"), len(observed_tools), usage
+    if answer_first:
+        if structured_output is None or len(submissions) != 1:
+            raise AdapterError("CLI structured response evidence is missing or duplicated")
+        responses, explanations = extract_enveloped_responses(payload, packet)
+        if (extract_enveloped_responses(submissions[0], packet) != (responses, explanations)
+                or (result_text and result_text.strip()
+                    and extract_enveloped_responses(result_text, packet) != (responses, explanations))):
+            raise AdapterError("CLI structured response sources disagree")
+    else:
+        responses = _extract_responses(payload, packet)
+    return responses, next(iter(observed_models), "unknown"), len(observed_tools), usage
 
 
 def _claude_session_identity(stdout: str) -> str:
     """Use native session evidence so a repeated session cannot look fresh."""
     sessions: set[str] = set()
     terminal_session = None
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         event = _strict_json_loads(line)
         if not isinstance(event, Mapping):
             raise AdapterError("CLI session evidence is malformed")
@@ -806,8 +1000,15 @@ def _nonnegative_number(value: Any) -> int | float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
 
 
+def submission_record(stdin: str) -> dict[str, Any]:
+    """Record the exact bytes handed to a native CLI on stdin."""
+    return {"stdin": stdin, "sha256": hashlib.sha256(stdin.encode("utf-8")).hexdigest()}
+
+
 def _run_claude_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: str, timeout: int, evidence: Callable[[str, Any], None] | None = None) -> subprocess.CompletedProcess[str]:
     """Kill the whole CLI process group so an MCP proxy cannot survive a timeout."""
+    if evidence is not None:
+        evidence("candidate_submission", submission_record(prompt))
     try:
         process = subprocess.Popen(argv, cwd=str(cwd), env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         stdout, stderr = process.communicate(prompt, timeout=timeout)
@@ -834,7 +1035,7 @@ def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: 
         raise AdapterError("wrong adapter")
     _condition_policy(checked, condition, sources_url)
     binary, cli_version = _claude_capabilities(checked, needs_sources=condition == "sources")
-    schema = response_schema(packet)
+    schema = response_schema(packet, answer_first=True)
     with tempfile.TemporaryDirectory(prefix="zno-nmt-claude-") as temp:
         root = Path(temp)
         mcp_config = root / "mcp.json"
@@ -891,7 +1092,7 @@ def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: 
                 raise AdapterError("CLI authentication unavailable")
             raise AdapterError("CLI invocation failed")
         observed_tools = {_tool_ref(tool) for tool in checked["tools"]} if condition == "sources" else set()
-        responses, effective_model, tool_calls, usage = _parse_stream_json(completed.stdout, packet, observed_tools, checked["max_tool_calls"])
+        responses, effective_model, tool_calls, usage = _parse_stream_json(completed.stdout, packet, observed_tools, checked["max_tool_calls"], answer_first=True)
     model_mapping = _claude_context_model_mapping(completed.stdout)
     expected_model = model_mapping.get(checked["model"], checked["model"])
     if effective_model != "unknown" and effective_model != expected_model:
@@ -899,7 +1100,7 @@ def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: 
     session_id = _claude_session_identity(completed.stdout)
     return {
         "responses": responses,
-        "identity": {"model_context_mapping": model_mapping, "adapter": "claude", "harness": "claude-cli", "model": checked["model"], "provider": checked.get("provider") or "claude-cli", "session_id": session_id, "requested_model": checked["model"], "effective_model": effective_model, "requested_effort": checked["effort"], "effective_effort": "unknown", "cli_version": cli_version, "tool_schema_sha256": digest(checked["tools"] if condition == "sources" else []), "corpus_id_sha256": digest(checked["corpus_id"]) if checked["corpus_id"] is not None else None, "max_output_tokens_configured": checked["max_output_tokens"], "max_output_tokens_effective": "unknown"},
+        "identity": {"model_context_mapping": model_mapping, "adapter": "claude", "harness": "claude-cli", "model": checked["model"], "provider": checked.get("provider") or "claude-cli", "session_id": session_id, "requested_model": checked["model"], "effective_model": effective_model, "requested_effort": checked["effort"], "effective_effort": "unknown", "cli_version": cli_version, "tool_schema_sha256": digest(checked["tools"] if condition == "sources" else []), "corpus_id_sha256": digest(checked["corpus_id"]) if checked["corpus_id"] is not None else None, **output_limit_metadata(checked)},
         "metrics": {"elapsed_seconds": elapsed, "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"], "total_tokens": usage["total_tokens"], "cost_usd": usage["cost_usd"], "tool_calls": tool_calls},
     }
 

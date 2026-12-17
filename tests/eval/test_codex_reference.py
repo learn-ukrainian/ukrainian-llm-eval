@@ -4,6 +4,7 @@ import copy
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -175,6 +176,35 @@ def _native_fixture(tmp_path, monkeypatch):
     return config, root, receipt
 
 
+@pytest.mark.parametrize("journal,reason", [
+    ("{", "JSON is invalid"),
+    ("[]", "evidence is invalid"),
+    ('{"event":"ready"}', "initialization evidence missing or changed"),
+    (" " * 2049, "journal exceeds bound"),
+])
+def test_invalid_reference_journal_keeps_bounded_child_capture(tmp_path, monkeypatch, journal, reason):
+    from test_native_codex import _packet
+
+    config, root, _ = _native_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(native_codex, "_MAX_OUTPUT_BYTES", 2048)
+    evidence = {}
+
+    def process(argv, **kwargs):
+        home = Path(kwargs["env"]["HOME"])
+        (home / "reference-journal.jsonl").write_text(journal, encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="fixture stdout", stderr="fixture stderr")
+
+    monkeypatch.setattr(native_codex, "_run_process", process)
+    with pytest.raises(adapter.adapters.AdapterError, match=reason):
+        adapter.run(_packet(), config, "sources", sources_url="https://reference.invalid/mcp",
+                    prompt="fixture", private_env_path=root, evidence=evidence.__setitem__)
+    assert evidence["cli_result"] == {"returncode": 0, "stdout": "fixture stdout", "stderr": "fixture stderr"}
+    if len(journal) <= 2048:
+        assert evidence["reference_controller"] == {"journal": journal}
+    else:
+        assert "reference_controller" not in evidence
+
+
 @pytest.mark.parametrize("drift", ["schema", "server", "effort", "artifact"])
 def test_reference_drift_rejected_before_inference(tmp_path, monkeypatch, drift):
     config, root, receipt = _native_fixture(tmp_path, monkeypatch)
@@ -272,7 +302,7 @@ def test_empty_closed_book_surface_and_extra_descriptor_rejection():
     assert surface_matches(summary, ["verify_word"], False)
 
 
-@pytest.mark.parametrize("answer", ['{"responses":{"opaque-1":"A"}}', 'Malformed final answer'])
+@pytest.mark.parametrize("answer", ['{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}', 'Malformed final answer'])
 def test_explicit_final_output_preserves_commentary_and_strict_answer_validation(answer):
     from test_native_codex import _packet
 
@@ -289,6 +319,26 @@ def test_explicit_final_output_preserves_commentary_and_strict_answer_validation
         assert parsed.responses == {"opaque-1": "A"} and parsed.answer_failure_reason is None
     else:
         assert parsed.responses is None and parsed.answer_failure_reason == "provider JSON is invalid"
-    for mismatched in ("", '{"responses":{"opaque-1":"B"}}', "Checking the reference."):
+    for mismatched in ("", '{"responses":{"opaque-1":{"answer":"B","explanation":"Fixture evidence."}}}', "Checking the reference."):
         with pytest.raises(native_codex.CodexAdapterError, match="final output disagrees"):
             adapter.parse_events(raw, _packet(), [], [], final_message=mismatched)
+
+
+def test_control_journal_reader_keeps_literal_unicode_separators(tmp_path, monkeypatch):
+    """Catches the loopback control splitting one controller journal record (#72)."""
+    from ukrainian_llm_eval import codex_reference_controls as controls
+
+    entry = {"event": "ready", "note": "до\u0085після\u2028далі\u2029кінець"}
+
+    def fake_process(argv, **_kwargs):
+        (tmp_path / "case/journal.jsonl").write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(controls.native_codex, "_run_process", fake_process)
+    monkeypatch.setattr(controls.codex_reference, "bridge_command", lambda: tmp_path / "bridge")
+    config = {"model": "gpt-6-luna", "effort": "high", "tools": ["verify_word"], "max_tool_calls": 1, "timeout_seconds": 5}
+    schemas = [{"name": "verify_word", "inputSchema": {"type": "object"}}]
+    controls.capture_case(tmp_path / "case", config, SimpleNamespace(binary_path="fixture"), {}, schemas,
+                          "reference-call")
+    report = json.loads((tmp_path / "case/capture.json").read_text())
+    assert report["controller_journal"] == [entry]

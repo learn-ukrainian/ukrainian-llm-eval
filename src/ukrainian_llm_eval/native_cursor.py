@@ -30,7 +30,7 @@ from typing import Any
 
 from . import adapters
 from .candidate_outcome import CANDIDATE_RESPONSE_ERROR
-from .mcp_proxy import REFERENCE_TOOLS
+from .mcp_proxy import REFERENCE_TOOLS, physical_lines
 
 CURSOR_ADAPTER = "cursor"
 CURSOR_PROVIDER = "managed:cursor-subscription"
@@ -187,7 +187,9 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
     if effort is not None:
         effort = _nonempty_text(effort, "configuration effort", max_length=64)
         checked["effort"] = effort
-    for field in ("timeout_seconds", "max_output_tokens", "max_tool_calls", "repeats"):
+    if checked.get("max_output_tokens") != adapters.NATIVE_OUTPUT_DEFAULT:
+        _positive_int(checked.get("max_output_tokens"), "configuration max_output_tokens")
+    for field in ("timeout_seconds", "max_tool_calls", "repeats"):
         checked[field] = _positive_int(checked.get(field), f"configuration {field}")
     tools = checked.get("tools")
     if not isinstance(tools, list) or any(
@@ -372,7 +374,9 @@ def preflight_cursor(
     )
     if condition == "sources" and not set(checked["tools"]) <= {tool["name"] for tool in tools}:
         raise _fail("Sources MCP does not expose configured tools")
+    catalog = {"reference_catalog": adapters.reference_catalog(tools, checked["tools"])} if condition == "sources" else {}
     return {
+        **catalog,
         "schema": CURSOR_CAPABILITY_SCHEMA,
         "adapter": CURSOR_ADAPTER,
         "condition": condition,
@@ -398,7 +402,7 @@ def preflight_cursor(
         "tool_schema_sha256": adapters.digest(tools),
         "mcp_server_identity_sha256": identity,
         "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,
-        "max_output_tokens_effective": "unknown",
+        **adapters.output_limit_metadata(checked),
     }
 
 
@@ -504,6 +508,8 @@ def _run_cursor_process(
     timeout: int,
     evidence: Callable[[str, Any], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    if evidence is not None:
+        evidence("candidate_submission", adapters.submission_record(prompt))
     try:
         process = subprocess.Popen(
             argv,
@@ -704,8 +710,7 @@ def _check_session(event: Mapping[str, Any], session_id: str) -> None:
 
 def _parse_answer_payload(content: str, packet: Mapping[str, Any]) -> dict[str, Any] | None:
     try:
-        parsed = adapters._strict_json_loads(content)
-        return adapters._extract_responses(parsed, packet)
+        return adapters.extract_enveloped_responses(content, packet)[0]
     except adapters.AdapterError:
         return None
 
@@ -732,8 +737,9 @@ def _parse_stream_envelope(
     }
     saw_init = False
     saw_result = False
-    for line in stdout.splitlines():
-        if not line.strip():
+    result_text = ""
+    for line in physical_lines(stdout):
+        if not line.strip(" \t"):
             continue
         try:
             event = adapters._strict_json_loads(line)
@@ -742,6 +748,9 @@ def _parse_stream_envelope(
         if not isinstance(event, Mapping):
             raise _fail("CLI emitted invalid stream event")
         event_type = event.get("type")
+        if saw_result:
+            raise _fail("CLI emitted duplicate result event" if event_type == "result"
+                        else "CLI emitted an event after the terminal result")
         if event_type == "system" and event.get("subtype") == "init":
             if saw_init:
                 raise _fail("CLI emitted duplicate init event")
@@ -823,14 +832,13 @@ def _parse_stream_envelope(
                 answer_segments.append(text)
             continue
         if event_type == "result":
-            if saw_result:
-                raise _fail("CLI emitted duplicate result event")
             _check_session(event, session_id)
             if event.get("subtype") != "success" or event.get("is_error") is not False:
                 raise _fail("cursor-agent CLI result error")
             if "result" not in event or not isinstance(event.get("result"), str):
                 raise _fail("CLI stream envelope incomplete")
             saw_result = True
+            result_text = event["result"]
             raw_usage = event.get("usage")
             if isinstance(raw_usage, Mapping):
                 usage["input_tokens"] = _usage_number(raw_usage.get("inputTokens", raw_usage.get("input_tokens")))
@@ -857,6 +865,10 @@ def _parse_stream_envelope(
     if answer_content is None:
         answer_failure_reason = CANDIDATE_RESPONSE_ERROR
     else:
+        if any(adapters.has_response_envelope(segment) for segment in answer_segments[:-1]):
+            raise _fail("CLI emitted multiple answer submissions")
+        if result_text.rstrip() != "".join(answer_segments).rstrip():
+            raise _fail("CLI assistant and result response evidence disagree")
         responses = _parse_answer_payload(answer_content, packet)
         if responses is None:
             answer_failure_reason = CANDIDATE_RESPONSE_ERROR
@@ -906,8 +918,7 @@ def _identity(
         "tool_schema_sha256": None if condition == "sources" else adapters.digest([]),
         "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,
         "mcp_server_identity_sha256": None,
-        "max_output_tokens_configured": checked["max_output_tokens"],
-        "max_output_tokens_effective": "unknown",
+        **adapters.output_limit_metadata(checked),
         "settings_sha256": _settings_sha256(
             condition=condition, tools=checked["tools"], max_tool_calls=checked["max_tool_calls"]
         ),

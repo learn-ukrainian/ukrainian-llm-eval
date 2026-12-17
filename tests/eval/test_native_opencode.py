@@ -14,6 +14,7 @@ import pytest
 
 from ukrainian_llm_eval import adapters
 from ukrainian_llm_eval import native_opencode as native
+from ukrainian_llm_eval.mcp_proxy import decode_response
 from ukrainian_llm_eval.opencode_gateway import OpenCodeGateway, decode_stream
 
 
@@ -349,3 +350,34 @@ def test_native_free_stream_identity_drift_rejected(monkeypatch, model, provider
         body['provider'].update(only=['google-ai-studio'], max_price=cfg['openrouter']['max_price'])
         with pytest.raises(adapters.AdapterError, match='identity drift'):
             g.completion(body)
+
+
+SEPARATORS = "до\u0085після\u2028далі\u2029кінець"
+
+
+@pytest.mark.parametrize("escaped", [False, True])
+@pytest.mark.parametrize("end,final", [("\n", True), ("\r\n", True), ("\r", True), ("\n", False)])
+def test_sse_decoders_split_only_on_physical_line_ends(end, final, escaped):
+    """Catches SSE readers that split a valid JSON value on NEL, LS or PS (#72)."""
+    message = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": SEPARATORS}]}}
+    event = "event: message" + end + "data: " + json.dumps(message, ensure_ascii=escaped)
+    raw = (event + (end * 2 if final else "")).encode()
+    assert decode_response(raw) == adapters._parse_sse_or_json(raw) == message
+    assert decode_response(json.dumps(message, ensure_ascii=escaped).encode()) == message
+
+    chunks = [line[6:] for line in stream(text=SEPARATORS).decode().split("\n\n") if line]
+    rows = [chunk if chunk == "[DONE]" else json.dumps(json.loads(chunk), ensure_ascii=escaped) for chunk in chunks]
+    body = (end * 2).join("data: " + row for row in rows) + (end * 2 if final else "")
+    assert decode_stream(body.encode()) == decode_stream(stream(text=SEPARATORS))
+
+
+def test_sse_multiple_events_keep_each_decoder_selection_and_strictness():
+    first, second = ({"jsonrpc": "2.0", "id": ident, "result": {"text": SEPARATORS}} for ident in (1, 2))
+    raw = "".join("data: " + json.dumps(row, ensure_ascii=False) + "\n\n" for row in (first, second)).encode()
+    assert decode_response(raw) == first
+    assert adapters._parse_sse_or_json(raw) == second
+    for bad in ('{"result":{"text":"до\x0bпісля"}}', '{"result":{}} {}', '{"result":{}}\u2028', '\u2028{"result":{}}'):
+        with pytest.raises(adapters.AdapterError):
+            adapters._parse_sse_or_json(("data: " + bad + "\n\n").encode())
+        with pytest.raises(ValueError):
+            decode_response(("data: " + bad + "\n\n").encode())

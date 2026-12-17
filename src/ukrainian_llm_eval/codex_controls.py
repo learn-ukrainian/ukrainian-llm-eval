@@ -533,7 +533,7 @@ def _run_case(root: Path, probe: native_codex._CliProbe, model: str, effort: str
             codex_home = home / "codex-home"
             codex_home.mkdir(mode=0o700)
             schema_path = cwd / "response-schema.json"
-            _write_json(schema_path, adapters.response_schema(_SYNTHETIC_PACKET))
+            _write_json(schema_path, adapters.response_schema(_SYNTHETIC_PACKET, answer_first=True))
             env = {key: value for key, value in os.environ.items() if key in _SAFE_CHILD_ENV}
             env["HOME"] = str(home)
             env["CODEX_HOME"] = str(codex_home)

@@ -14,6 +14,7 @@ from . import adapters, codex_catalog
 from . import native_codex as native
 from .candidate_outcome import CANDIDATE_RESPONSE_ERROR
 from .codex_reference_bridge import snapshot
+from .mcp_proxy import physical_lines
 
 CONTROL_FILE = "reference-control.json"
 CONTROL_SCHEMA = "native-codex-reference-control.v1"
@@ -130,7 +131,7 @@ def identity(config: dict, condition: str, probe: native._CliProbe, catalog_iden
         "tools_sha256": adapters.digest(config["tools"] if sources else []),
         "mcp_server_identity_sha256": receipt["source_server_sha256"] if sources else None,
         "corpus_id_sha256": adapters.digest(config["corpus_id"]) if sources and config["corpus_id"] else None,
-        "max_output_tokens_configured": config["max_output_tokens"], "max_output_tokens_effective": "unknown",
+        **adapters.output_limit_metadata(config),
         "codex_tool_policy": "reference-only", **catalog_identity,
     }
 
@@ -141,7 +142,9 @@ def preflight(config, condition, sources_url=None, *, private_env_path=None):
     )
     return {**identity(config, condition, probe, catalog_identity, receipt),
             "schema": native.CODEX_CAPABILITY_SCHEMA, "condition": condition,
-            "capability": "native-codex-reference-controls"}
+            "capability": "native-codex-reference-controls",
+            **({"reference_catalog": adapters.reference_catalog(receipt["schemas"], config["tools"])}
+               if condition == "sources" else {})}
 
 
 def reference_overrides(config_path: Path, tools: list[str]) -> tuple[str, ...]:
@@ -160,7 +163,7 @@ def parse_events(stdout: str, packet: dict, tools: list[str], journal: list[dict
     pending, completed, filtered = {}, [], []
     seen = set()
     in_turn = False
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         event = adapters._strict_json_loads(line)
         if not isinstance(event, dict):
             raise native._fail("native reference event is invalid")
@@ -215,7 +218,7 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
         env = native._child_env(home, native._sanitized_chatgpt_auth(root))
         catalog_path, schema_path = home / "catalog.json", cwd / "schema.json"
         codex_catalog.write_catalog(catalog_path, catalog)
-        schema = adapters.response_schema(packet)
+        schema = adapters.response_schema(packet, answer_first=True)
         codex_catalog.write_catalog(schema_path, schema)
         trial_identity["response_schema_sha256"] = adapters.digest(schema)
         journal_path = home / "reference-journal.jsonl"
@@ -241,6 +244,9 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
         try:
             completed = native._run_process(argv, cwd=cwd, env=env, prompt=prompt,
                                              timeout=config["timeout_seconds"], evidence=evidence)
+            if evidence is not None:
+                evidence("cli_result", {"returncode": completed.returncode,
+                                         "stdout": completed.stdout, "stderr": completed.stderr})
         finally:
             if journal_path.exists():
                 if journal_path.stat().st_size > native._MAX_OUTPUT_BYTES:
@@ -248,16 +254,15 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
                 raw = journal_path.read_text()
                 if evidence is not None:
                     evidence("reference_controller", {"journal": raw})
-                journal = [adapters._strict_json_loads(line) for line in raw.splitlines()]
-        if evidence is not None:
-            evidence("cli_result", {"returncode": completed.returncode,
-                                     "stdout": completed.stdout, "stderr": completed.stderr})
+                journal = [adapters._strict_json_loads(line) for line in physical_lines(raw)]
         if completed.returncode != 0:
             raise native._fail("Codex CLI reference invocation failed")
         if condition == "sources":
+            if any(not isinstance(entry, dict) for entry in journal):
+                raise native._fail("native reference controller evidence is invalid")
             ready = [entry for entry in journal if entry.get("event") == "ready"]
-            if not ready or any(entry["tools_sha256"] != trial_identity["tool_schema_sha256"]
-                                or entry["server_sha256"] != receipt["source_server_sha256"] for entry in ready):
+            if not ready or any(entry.get("tools_sha256") != trial_identity["tool_schema_sha256"]
+                                or entry.get("server_sha256") != receipt["source_server_sha256"] for entry in ready):
                 raise native._fail("native reference initialization evidence missing or changed")
         try:
             final_message = native._private_file(home.resolve(), final_message_path.name, "native final output").read_text(encoding="utf-8")

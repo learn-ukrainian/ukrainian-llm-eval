@@ -69,6 +69,36 @@ route may omit the mechanism by freezing `request_budget_mechanism_sha256` as
 }
 ```
 
+### Native output limit
+
+`max_output_tokens` is always explicit, in a route configuration and in each
+suite's `limits`. Omitting it is an error. It takes one of two kinds of value:
+
+- A positive integer keeps its existing meaning. The Claude route sends it as
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. The Codex, AGY and Cursor routes record it
+  but do not send it to their CLI.
+- `"native-default"` leaves the CLI's own limit in place. The evaluator sends
+  no output override and drops one inherited from its environment. Only the
+  `claude`, `codex`, `agy` and `cursor` adapters accept it.
+
+A frozen plan with `"native-default"` requires a `verified_subscription` route
+with no request budget, because no output bound is known. The admission request
+carries the same value, and the capability claim must state `"native-default"`
+too; an integer claim is refused. Integer plans still require an integer claim
+at least as large as the limit. The bundled probes under `tools/admission`
+accept integer claims only, so they cannot yet admit a native-default route.
+
+Run identity reports the configured value, the value sent to the CLI (`null`
+when none was sent), the mechanism, and the effective limit. The effective
+limit is `"unknown"` because these CLIs do not report it.
+
+### Answers and explanations
+
+The same four adapters ask for an answer first and then a short explanation
+for each item. Only the answers enter the saved responses and scoring. The
+explanations stay in the private raw evidence. Run identity records this as
+`output_mode: "answer-first"`; every other adapter remains `"flat"`.
+
 Run a plan with private evidence storage as follows:
 
 ```sh
