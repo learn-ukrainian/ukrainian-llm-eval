@@ -154,6 +154,24 @@ def test_parallel_hooks_cannot_exceed_total_call_cap(tmp_path):
     assert gate.with_suffix(".state").read_text() == "1"
 
 
+@pytest.mark.parametrize("raw", [
+    b'{"toolCall":{"name":"finish","name":"finish"}}',
+    b'{"toolCall":{"name":"finish","args":{"responses":{"q1":"A","q1":"B"}}}}',
+    b'{"toolCall":{"name":"finish","args":{"value":NaN}}}',
+    b'{"toolCall":{"name":"finish","args":{"value":1e999}}}',
+    br'{"toolCall":{"name":"finish","args":{"value":"\ud800"}}}',
+    b'{"toolCall":{"name":"finish","args":{}}}' + b' ' * 2_000_000,
+])
+def test_ambiguous_or_unrecordable_hook_payload_never_reaches_journal(tmp_path, raw):
+    gate = tmp_path / "gate.json"
+    gate.write_text(json.dumps({"tools": [], "max_tool_calls": 1, "deadline": time.monotonic() + 10}))
+    result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=raw,
+                            capture_output=True, check=True)
+    assert json.loads(result.stdout)["decision"] == "deny"
+    assert not gate.with_suffix(".state").exists()
+    assert not gate.with_suffix(".jsonl").exists()
+
+
 @pytest.mark.parametrize("sources", [False, True])
 def test_complete_native_evidence(sources):
     result = native.parse_events(serialize(events(sources)), packet(), config(), hook_receipts(sources), call_receipts(sources))

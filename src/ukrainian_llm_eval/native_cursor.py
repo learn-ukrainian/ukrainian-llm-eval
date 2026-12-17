@@ -748,6 +748,9 @@ def _parse_stream_envelope(
         if not isinstance(event, Mapping):
             raise _fail("CLI emitted invalid stream event")
         event_type = event.get("type")
+        if saw_result:
+            raise _fail("CLI emitted duplicate result event" if event_type == "result"
+                        else "CLI emitted an event after the terminal result")
         if event_type == "system" and event.get("subtype") == "init":
             if saw_init:
                 raise _fail("CLI emitted duplicate init event")
@@ -829,8 +832,6 @@ def _parse_stream_envelope(
                 answer_segments.append(text)
             continue
         if event_type == "result":
-            if saw_result:
-                raise _fail("CLI emitted duplicate result event")
             _check_session(event, session_id)
             if event.get("subtype") != "success" or event.get("is_error") is not False:
                 raise _fail("cursor-agent CLI result error")
@@ -864,8 +865,9 @@ def _parse_stream_envelope(
     if answer_content is None:
         answer_failure_reason = CANDIDATE_RESPONSE_ERROR
     else:
-        # The terminal text joins all segments, so it must end with this answer.
-        if not result_text.rstrip().endswith(answer_content.rstrip()):
+        if any(adapters.has_response_envelope(segment) for segment in answer_segments[:-1]):
+            raise _fail("CLI emitted multiple answer submissions")
+        if result_text.rstrip() != "".join(answer_segments).rstrip():
             raise _fail("CLI assistant and result response evidence disagree")
         responses = _parse_answer_payload(answer_content, packet)
         if responses is None:

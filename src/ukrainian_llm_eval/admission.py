@@ -319,7 +319,16 @@ def verify_admission_evidence(evidence, request_binding, route, composite_sha256
     if not evidence.get("complete") or evidence.get("terminal_status") != "completed":
         raise ExamError("admission evidence is not a completed approval")
     metadata = evidence["metadata"]
-    if metadata.get("execution_binding") != request_binding or metadata.get("route_sha256") != route["route_sha256"]:
+    stored_binding = metadata.get("execution_binding")
+    if not isinstance(stored_binding, dict):
+        raise ExamError("admission evidence execution binding mismatch")
+    binding = dict(stored_binding)
+    native_submission = binding.pop("native_submission", None)
+    if "native_submission" in stored_binding:
+        _exact(native_submission, {"prompt_sha256", "reference_catalog_sha256"}, "native submission")
+        for field in native_submission.values():
+            _sha(field)
+    if binding != request_binding or metadata.get("route_sha256") != route["route_sha256"]:
         raise ExamError("admission evidence execution binding mismatch")
     if metadata.get("command_sha256") != route["admission_command_sha256"] or metadata.get("composite_sha256") != composite_sha256:
         raise ExamError("admission evidence implementation drift")
@@ -344,6 +353,7 @@ def verify_admission_evidence(evidence, request_binding, route, composite_sha256
         _integer(credit)
     elif credit is not None:
         raise ExamError("admission evidence has an unexpected credit balance")
+    return native_submission
 
 
 class CommandAdmissionController:
