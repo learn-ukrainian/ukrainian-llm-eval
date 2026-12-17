@@ -39,6 +39,8 @@ Use the normal CLI from that test for an offline acceptance run.
   lowercase Git SHA supplied by the custodian. The evaluator hashes its
   installed package sources independently. The operator must verify that
   those sources correspond to the declared revision.
+- Fixture mode requires `fixture_preflight_input_tokens` to be a whole
+  number from 1 to 64,000 inclusive. Study mode rejects this field.
 - `builder_sha256` hashes the exact approved builder artifact bytes. The
   evaluator checks the file and never executes it. `rubric` is the nonempty
   reviewed rubric text.
