@@ -25,9 +25,12 @@ BUILDER = b"synthetic writing builder"
 RATES = {wire.SOL: (2, 10, 2, 10), wire.ASTRA: (8, 40, 16, 60), wire.NEON: (3, 15, 3, 15)}
 
 
-def specification(mode="fixture"):
+def specification(mode="fixture", *, extended=False):
     prompts = []
-    for kind, number in (("word", 8), ("sentence", 8), ("story", 4)):
+    kinds = [("word", 8), ("sentence", 8), ("story", 4)]
+    if extended:
+        kinds.append(("explanation", 4))
+    for kind, number in kinds:
         for n in range(number):
             text = f"synthetic {kind} {n}"
             prompts.append(
@@ -50,10 +53,11 @@ def specification(mode="fixture"):
             }
         else:
             i, o, high_i, high_o = RATES[model]
-            credit = model == wire.NEON
+            credit = extended or model == wire.NEON
+            balance = 2_000_000 if model == wire.NEON else 10_000_000
             billing = {
                 "kind": "existing_credit" if credit else "metered",
-                "credit_available_micro_usd": 2_000_000 if credit else None,
+                "credit_available_micro_usd": balance if credit else None,
                 "pricing_evidence_sha256": digest(["synthetic tariff", model]),
                 "counter_evidence_sha256": digest(["synthetic counter", model]),
                 "counter_max_micro_usd": 0,
@@ -176,6 +180,121 @@ def test_cli_seals_80_distinct_common_inputs_raw_and_scored_custody_without_leak
     final = root / "evidence" / "attempts" / next(iter(attempts)) / "final.json"
     final.write_bytes(final.read_bytes().replace(b"sample", b"altered"))
     cli(tmp_path, "verify-writing", *args, status=2)
+
+
+def test_cli_failed_explanation_retains_all_96_cells_and_cannot_replay_or_hide_foreign_costs(tmp_path):
+    root = tmp_path / "pilot"
+    spec = specification(extended=True)
+    (tmp_path / "builder").write_bytes(BUILDER)
+    write_private_json(tmp_path / "spec", spec)
+    args = ("--builder", "builder", "--root", root, "--manifest", "plan")
+    planned = cli(tmp_path, "plan-writing", *args, "--specification", "spec")
+    plan = read_json(tmp_path / "plan")
+    assert planned == {"attempts": 96, "manifest_sha256": digest(plan), "maximum_micro_usd": 10_832_000}
+    assert plan["standard_micro_usd"] == 7_696_000 and plan["max_input_tokens"] == 8000
+    assert len({c["attempt_id"] for c in plan["cells"]}) == 96
+    expected = {
+        (f"{kind}-{n}", model, limit)
+        for kind, size, limit in (
+            ("word", 8, 2000),
+            ("sentence", 8, 2000),
+            ("story", 4, 6000),
+            ("explanation", 4, 6000),
+        )
+        for n in range(size)
+        for model in wire.MODELS
+    }
+    assert {(c["prompt_id"], c["model"], c["max_combined_output_tokens"]) for c in plan["cells"]} == expected
+    fixture = tape(plan)
+    failed = plan["cells"][-2]
+    assert failed["model"] == wire.NEON
+    fixture["replies"][failed["attempt_id"]][failed["request_sha256"]] = encoded(response(wire.NEON, output=6001))
+    write_private_json(tmp_path / "fixture", fixture)
+    args += ("--manifest-sha256", digest(plan))
+    run = ("run-writing", *args, "--fixture", "fixture")
+    report = cli(tmp_path, *run, status=2)
+    assert (report["attempts"], report["completed"], report["failed"]) == (96, 95, 1)
+    assert report["ledger"]["reservation_count"] == 72
+    assert report["ledger"]["unresolved_gross_micro_usd"] == failed["maximum_micro_usd"]
+    assert cli(tmp_path, *run, status=2) == report
+    assert cli(tmp_path, "verify-writing", *args, "--raw-seal-sha256", report["raw_seal_sha256"], status=2) == report
+    ledger(root).reserve("foreign", {}, maximum_micro_usd=1, funding_kind="metered", account_sha256="b" * 64)
+    with pytest.raises(ValueError, match="foreign writing reservation"):
+        writing.verify(plan, digest(plan), BUILDER, root)
+
+
+def test_schedule_namespaces_cannot_share_a_capsule_or_rebind_an_old_runtime(tmp_path, monkeypatch):
+    root = tmp_path / "pilot"
+    old = inputs(root)
+    new = inputs(root, specification(extended=True))
+    legacy = {c["attempt_id"] for c in old[0]["cells"]}
+    assert digest(["ukrainian-llm-eval.writing.v1", "word-0", wire.SOL]) in legacy
+    assert legacy.isdisjoint(c["attempt_id"] for c in new[0]["cells"])
+    writing.run(*old, fixture=tape(old[0]))
+    monkeypatch.setattr(writing.FixtureTransport, "post", lambda *a: pytest.fail("unexpected count"))
+    with pytest.raises(ValueError, match="foreign"):
+        writing.run(*new, fixture=tape(new[0]))
+    monkeypatch.setattr(writing, "implementation_sha256", lambda: "b" * 64)
+    for args in (old, new):
+        with pytest.raises(ValueError, match="implementation drift"):
+            writing.verify(*args)
+        with pytest.raises(ValueError, match="implementation drift"):
+            writing.run(*args, fixture=tape(args[0]))
+
+
+@pytest.mark.parametrize("defect", ["length", "mix", "duplicate", "metered", "authorization", "standard", "upper"])
+def test_24_cue_freeze_rejects_mixed_schedules_funding_and_tariff_drift(tmp_path, defect):
+    spec = specification(extended=True)
+    prompts = spec["prompts"]
+    route = spec["routes"][wire.NEON]
+    if defect == "length":
+        prompts.pop()
+    elif defect == "mix":
+        prompts[-1]["kind"] = "story"
+    elif defect == "duplicate":
+        prompts[-1]["id"] = prompts[0]["id"]
+    elif defect == "metered":
+        route["billing"].update(kind="metered", credit_available_micro_usd=None)
+    elif defect == "authorization":
+        route["authorization_sha256"] = None
+    else:
+        spec["routes"][wire.ASTRA]["billing"][defect]["output"] += 1
+    with pytest.raises(ValueError):
+        inputs(tmp_path, spec)
+
+
+def test_24_cue_cli_count_fee_refuses_over_cap_before_plan_or_first_request(tmp_path):
+    spec = specification(extended=True)
+    spec["routes"][wire.SOL]["billing"]["counter_max_micro_usd"] = 590_334
+    (tmp_path / "builder").write_bytes(BUILDER)
+    write_private_json(tmp_path / "spec", spec)
+    args = ("--builder", "builder", "--root", "pilot", "--manifest", "plan")
+    refusal = cli(tmp_path, "plan-writing", *args, "--specification", "spec", status=2)
+    assert refusal["error_class"] == "SpendingCapExceeded"
+    assert not (tmp_path / "pilot").exists() and not (tmp_path / "plan").exists()
+    spec["routes"][wire.SOL]["billing"]["counter_max_micro_usd"] -= 1
+    assert inputs(tmp_path, spec)[0]["maximum_micro_usd"] == 24_999_992
+
+
+@pytest.mark.parametrize("defect", ["shared_credit", "neon_credit", "unresolved", "settled"])
+def test_24_cue_start_refuses_insufficient_credit_or_unmatched_ledger_before_count(tmp_path, monkeypatch, defect):
+    spec = specification(extended=True)
+    root = tmp_path / "pilot"
+    if defect == "shared_credit":
+        for model in (wire.SOL, wire.ASTRA):
+            spec["routes"][model]["billing"]["credit_available_micro_usd"] = 9_055_999
+    elif defect == "neon_credit":
+        spec["routes"][wire.NEON]["billing"]["credit_available_micro_usd"] = 1_775_999
+    else:
+        shared = ledger(root)
+        shared.reserve("prior", {}, maximum_micro_usd=1, funding_kind="metered", account_sha256="b" * 64)
+        if defect == "settled":
+            shared.settle("prior", charged_micro_usd=1, evidence_sha256="c" * 64)
+    args = inputs(root, spec)
+    monkeypatch.setattr(writing.FixtureTransport, "post", lambda *a: pytest.fail("unexpected count"))
+    with pytest.raises(ValueError, match="credit|unreconciled|foreign"):
+        writing.run(*args, fixture=tape(args[0]))
+    assert EvidenceStore(root / "evidence").verify_all() == {}
 
 
 @pytest.mark.parametrize(
@@ -363,6 +482,39 @@ def test_abandoned_generation_cannot_be_submitted_again_after_uncaught_exit(tmp_
     assert report["ledger"]["unresolved_gross_micro_usd"] == cell["maximum_micro_usd"]
 
 
+@pytest.mark.parametrize("paid", [False, True])
+def test_24_cue_resume_never_repeats_a_started_request_or_runs_past_uncertain_cost(tmp_path, monkeypatch, paid):
+    root = tmp_path / "pilot"
+    args = inputs(root, specification(extended=True))
+    plan = args[0]
+    cell = plan["cells"][0 if paid else 3]
+    method = "post" if paid else "native"
+    original = getattr(writing.FixtureTransport, method)
+    sent = set()
+
+    def interrupt(self, key, request, *controls):
+        assert (key, request.sha256) not in sent
+        sent.add((key, request.sha256))
+        if request.sha256 == cell["request_sha256"]:
+            raise SystemExit
+        return original(self, key, request, *controls)
+
+    monkeypatch.setattr(writing.FixtureTransport, method, interrupt)
+    with pytest.raises(SystemExit):
+        writing.run(*args, fixture=tape(plan))
+    if paid:
+        with pytest.raises(ValueError, match="unreconciled"):
+            writing.run(*args, fixture=tape(plan))
+        assert len(sent) == 2
+        with pytest.raises(ValueError, match="incomplete writing denominator"):
+            writing.verify(*args)
+    else:
+        report = writing.run(*args, fixture=tape(plan))
+        assert len(sent) == 24 and report["attempts"] == 96 and report["failed"] == 1
+        assert writing.verify(*args) == report
+    assert EvidenceStore(root / "evidence").verify(cell["attempt_id"])["terminal_status"] == "interrupted"
+
+
 def test_changed_generation_after_counter_cannot_reach_transport(tmp_path, monkeypatch):
     args = inputs(tmp_path / "pilot")
     first = args[0]["cells"][0]
@@ -398,8 +550,8 @@ def test_atomic_cap_lost_after_preflight_refuses_before_charged_counter(tmp_path
     assert first["maximum_micro_usd"] == 36_050
     original = writing._capacity
 
-    def competing_credit(shared, plan, remaining):
-        original(shared, plan, remaining)
+    def competing_credit(shared, plan, remaining, reservations):
+        original(shared, plan, remaining, reservations)
         ledger(root).reserve(
             "competing",
             {},
@@ -575,7 +727,7 @@ print(json.dumps(dict(schema="ukrainian-llm-eval.admission-result.v1",
 
 
 @pytest.fixture
-def study(tmp_path, monkeypatch, capsys):
+def study(tmp_path, monkeypatch, capsys, request):
     """Synthetic private controller. The actual CLI has no fixture escape hatch for study."""
     root = tmp_path / "pilot"
     root.mkdir(mode=0o700)
@@ -593,7 +745,7 @@ def study(tmp_path, monkeypatch, capsys):
     executable = tmp_path / "runtime"
     shutil.copyfile(sys.executable, executable)
     executable.chmod(0o700)
-    spec = specification("study")
+    spec = specification("study", extended=getattr(request, "param", False))
     expiry = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     entries, frozen = {}, {}
     for model, route in spec["routes"].items():
@@ -673,7 +825,7 @@ def study(tmp_path, monkeypatch, capsys):
             "allow_paid": metered,
             "max_new_spend_micro_usd": writing.CAP if metered else 0,
         }
-        if model == wire.ASTRA:
+        if model == wire.ASTRA and metered:
             grant = {
                 "schema": admission.SEQUENTIAL_OPERATOR_AUTHORIZATION_SCHEMA,
                 "route_sha256": route_id,
@@ -873,18 +1025,20 @@ def test_study_native_usage_one_token_over_measured_allowance_stops_after_first_
         writing._history(replay, ledger(root), plan, digest(plan), recover=False)
 
 
-def test_released_cli_uses_same_account_and_exact_bytes_for_all_80_cells_without_repeating_preflight(
-    study, tmp_path, monkeypatch
+@pytest.mark.parametrize("study, cells, usage", [(False, 80, 6_760_000), (True, 96, 8_112_000)], indirect=["study"])
+def test_released_cli_uses_same_account_and_exact_bytes_for_all_cells_without_repeating_preflight(
+    study, cells, usage, tmp_path, monkeypatch
 ):
     plan, release, invoke = study
     root = tmp_path / "pilot"
     sent = _record_paid(plan, root, monkeypatch)
     report = invoke(status=0)
-    assert report["mode"] == "study" and report["attempts"] == report["completed"] == 80
+    assert report["mode"] == "study" and report["attempts"] == report["completed"] == cells
     native = EvidenceStore(root / "evidence").verify(plan["cells"][3]["attempt_id"])
     assert native["result"]["answer"]["input_tokens"] == 18000
-    assert report["ledger"]["reservation_count"] == 60
-    assert report["ledger"]["usage_upper_bounds_micro_usd"] == 6_760_000 + 60 * 5
+    paid = cells * 3 // 4
+    assert report["ledger"]["reservation_count"] == paid
+    assert report["ledger"]["usage_upper_bounds_micro_usd"] == usage + paid * 5
     assert sent == [
         c[key] for c in plan["cells"] if c["model"] != wire.OPUS for key in ("count_request_sha256", "request_sha256")
     ]
