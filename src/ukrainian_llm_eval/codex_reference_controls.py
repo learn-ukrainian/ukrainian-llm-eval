@@ -165,7 +165,8 @@ def capture_case(root: Path, config: dict, probe, catalog, schemas: list[dict], 
             Path(env["CODEX_HOME"]).mkdir(mode=0o700)
             schema_path, catalog_path, config_path = home / "schema.json", home / "catalog.json", home / "reference.json"
             codex_catalog.write_catalog(catalog_path, catalog)
-            codex_catalog.write_catalog(schema_path, adapters.response_schema(codex_controls._SYNTHETIC_PACKET))
+            codex_catalog.write_catalog(schema_path, adapters.response_schema(
+                codex_controls._SYNTHETIC_PACKET, answer_first=True))
             journal_path = root / "journal.jsonl"
             base = f"http://127.0.0.1:{server.server_address[1]}"
             codex_catalog.write_catalog(config_path, {"url": base + "/mcp", "tools": config["tools"],

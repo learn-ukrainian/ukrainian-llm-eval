@@ -141,7 +141,9 @@ def preflight(config, condition, sources_url=None, *, private_env_path=None):
     )
     return {**identity(config, condition, probe, catalog_identity, receipt),
             "schema": native.CODEX_CAPABILITY_SCHEMA, "condition": condition,
-            "capability": "native-codex-reference-controls"}
+            "capability": "native-codex-reference-controls",
+            **({"reference_catalog": adapters.reference_catalog(receipt["schemas"], config["tools"])}
+               if condition == "sources" else {})}
 
 
 def reference_overrides(config_path: Path, tools: list[str]) -> tuple[str, ...]:
@@ -215,7 +217,7 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
         env = native._child_env(home, native._sanitized_chatgpt_auth(root))
         catalog_path, schema_path = home / "catalog.json", cwd / "schema.json"
         codex_catalog.write_catalog(catalog_path, catalog)
-        schema = adapters.response_schema(packet)
+        schema = adapters.response_schema(packet, answer_first=True)
         codex_catalog.write_catalog(schema_path, schema)
         trial_identity["response_schema_sha256"] = adapters.digest(schema)
         journal_path = home / "reference-journal.jsonl"
