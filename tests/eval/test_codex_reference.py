@@ -176,6 +176,35 @@ def _native_fixture(tmp_path, monkeypatch):
     return config, root, receipt
 
 
+@pytest.mark.parametrize("journal,reason", [
+    ("{", "JSON is invalid"),
+    ("[]", "evidence is invalid"),
+    ('{"event":"ready"}', "initialization evidence missing or changed"),
+    (" " * 2049, "journal exceeds bound"),
+])
+def test_invalid_reference_journal_keeps_bounded_child_capture(tmp_path, monkeypatch, journal, reason):
+    from test_native_codex import _packet
+
+    config, root, _ = _native_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(native_codex, "_MAX_OUTPUT_BYTES", 2048)
+    evidence = {}
+
+    def process(argv, **kwargs):
+        home = Path(kwargs["env"]["HOME"])
+        (home / "reference-journal.jsonl").write_text(journal, encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="fixture stdout", stderr="fixture stderr")
+
+    monkeypatch.setattr(native_codex, "_run_process", process)
+    with pytest.raises(adapter.adapters.AdapterError, match=reason):
+        adapter.run(_packet(), config, "sources", sources_url="https://reference.invalid/mcp",
+                    prompt="fixture", private_env_path=root, evidence=evidence.__setitem__)
+    assert evidence["cli_result"] == {"returncode": 0, "stdout": "fixture stdout", "stderr": "fixture stderr"}
+    if len(journal) <= 2048:
+        assert evidence["reference_controller"] == {"journal": journal}
+    else:
+        assert "reference_controller" not in evidence
+
+
 @pytest.mark.parametrize("drift", ["schema", "server", "effort", "artifact"])
 def test_reference_drift_rejected_before_inference(tmp_path, monkeypatch, drift):
     config, root, receipt = _native_fixture(tmp_path, monkeypatch)

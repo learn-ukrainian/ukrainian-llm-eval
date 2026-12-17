@@ -244,6 +244,9 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
         try:
             completed = native._run_process(argv, cwd=cwd, env=env, prompt=prompt,
                                              timeout=config["timeout_seconds"], evidence=evidence)
+            if evidence is not None:
+                evidence("cli_result", {"returncode": completed.returncode,
+                                         "stdout": completed.stdout, "stderr": completed.stderr})
         finally:
             if journal_path.exists():
                 if journal_path.stat().st_size > native._MAX_OUTPUT_BYTES:
@@ -252,15 +255,14 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
                 if evidence is not None:
                     evidence("reference_controller", {"journal": raw})
                 journal = [adapters._strict_json_loads(line) for line in physical_lines(raw)]
-        if evidence is not None:
-            evidence("cli_result", {"returncode": completed.returncode,
-                                     "stdout": completed.stdout, "stderr": completed.stderr})
         if completed.returncode != 0:
             raise native._fail("Codex CLI reference invocation failed")
         if condition == "sources":
+            if any(not isinstance(entry, dict) for entry in journal):
+                raise native._fail("native reference controller evidence is invalid")
             ready = [entry for entry in journal if entry.get("event") == "ready"]
-            if not ready or any(entry["tools_sha256"] != trial_identity["tool_schema_sha256"]
-                                or entry["server_sha256"] != receipt["source_server_sha256"] for entry in ready):
+            if not ready or any(entry.get("tools_sha256") != trial_identity["tool_schema_sha256"]
+                                or entry.get("server_sha256") != receipt["source_server_sha256"] for entry in ready):
                 raise native._fail("native reference initialization evidence missing or changed")
         try:
             final_message = native._private_file(home.resolve(), final_message_path.name, "native final output").read_text(encoding="utf-8")

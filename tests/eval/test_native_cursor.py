@@ -331,7 +331,7 @@ def test_parser_counts_paired_tool_events_once() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": 'narration{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -339,6 +339,21 @@ def test_parser_counts_paired_tool_events_once() -> None:
     parsed = native_cursor._parse_stream_envelope(stdout, _packet(), {"verify_word"}, 1)
     assert parsed.tool_calls == 1
     assert parsed.responses == {"opaque-1": "A"}
+
+
+@pytest.mark.parametrize("shape", ["two-answers", "unmatched-prefix", "late-assistant"])
+def test_cursor_rejects_unmatched_or_repeated_answer_evidence(shape):
+    events = _stream_events()
+    answer = events[1]["message"]["content"][0]["text"]
+    if shape == "two-answers":
+        events.insert(1, events[1].copy())
+        events[-1]["result"] = answer + answer
+    elif shape == "unmatched-prefix":
+        events[-1]["result"] = "Unrecorded commentary. " + answer
+    else:
+        events.append(events[1].copy())
+    with pytest.raises(native_cursor.CursorAdapterError, match="multiple answer|evidence disagree|terminal"):
+        native_cursor._parse_stream_envelope("\n".join(map(json.dumps, events)), _packet(), set(), 1)
 
 
 def test_parser_rejects_foreign_session_assistant() -> None:

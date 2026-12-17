@@ -140,6 +140,29 @@ def test_claude_requires_one_submission_and_one_result(submitted, result):
                                     codex_packet(), set(), 20, answer_first=True)
 
 
+@pytest.mark.parametrize("shape", ["error-result", "bare-result", "late-event", "conflicting-text", "nontext-result"])
+def test_claude_rejects_incoherent_terminal_evidence(shape):
+    value = wire_responses({"opaque-1": "A"})
+    events = _claude_events([value], [value])
+    terminal = events[-1]
+    terminal.update(subtype="success", is_error=False, result=json.dumps(value))
+    assert adapters._parse_stream_json(serialize(events), codex_packet(), set(), 20, answer_first=True)[0] == {
+        "opaque-1": "A"
+    }
+    if shape == "error-result":
+        terminal["subtype"] = "error_during_execution"
+    elif shape == "bare-result":
+        events.insert(-1, {"type": "result"})
+    elif shape == "late-event":
+        events.append({"type": "assistant", "message": {"content": []}})
+    elif shape == "conflicting-text":
+        terminal["result"] = json.dumps(wire_responses({"opaque-1": "A"}, "Different evidence."))
+    else:
+        terminal["result"] = []
+    with pytest.raises(adapters.AdapterError, match="terminal|disagree"):
+        adapters._parse_stream_json(serialize(events), codex_packet(), set(), 20, answer_first=True)
+
+
 @pytest.mark.parametrize("route", ["claude", "agy", "cursor"])
 def test_disagreeing_native_sources_fail_closed(route):
     """Catches scoring one native copy of an answer while evidence holds another."""

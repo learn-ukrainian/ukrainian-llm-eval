@@ -80,7 +80,7 @@ def _tool_ref(name: str) -> str:
 
 def normalized_reason(exc: BaseException) -> str:
     """Keep failures useful without exporting command output or credentials."""
-    if str(exc) in {_TOOL_POLICY_ERROR, _TOOL_LIMIT_ERROR}:
+    if str(exc) in {_TOOL_POLICY_ERROR, _TOOL_LIMIT_ERROR, "reference_catalog_drift", "admitted_prompt_drift"}:
         return str(exc)
     if exc.__class__.__name__ == "RequestBudgetError":
         return "request_budget_error"
@@ -634,6 +634,15 @@ def _strict_json_loads(text: str) -> Any:
         raise AdapterError("provider JSON is invalid") from exc
 
 
+def has_response_envelope(text: str) -> bool:
+    """Distinguish a prior answer submission from native CLI commentary."""
+    try:
+        value = _strict_json_loads(text)
+    except AdapterError:
+        return False
+    return isinstance(value, Mapping) and "responses" in value
+
+
 def _mcp_request(url: str, payload: Mapping[str, Any], timeout: int, session_id: str | None = None) -> tuple[dict[str, Any], str | None]:
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if session_id:
@@ -856,6 +865,7 @@ def _parse_stream_json(
     observed_models: set[str] = set()
     observed_tools: list[str] = []
     init_seen = False
+    result_seen = False
     usage: dict[str, int | float | None] = {"input_tokens": None, "output_tokens": None, "total_tokens": None, "cost_usd": None}
     for line in physical_lines(stdout):
         try:
@@ -864,6 +874,17 @@ def _parse_stream_json(
             raise AdapterError("CLI emitted invalid stream JSON") from exc
         if not isinstance(event, Mapping):
             raise AdapterError("CLI emitted invalid stream event")
+        if answer_first:
+            if result_seen:
+                raise AdapterError("CLI emitted an event after the terminal result")
+            if event.get("type") == "result":
+                if (not init_seen or len(submissions) != 1
+                        or event.get("subtype", "success") != "success"
+                        or event.get("is_error", False) is not False):
+                    raise AdapterError("CLI terminal result is invalid")
+                if "result" in event and not isinstance(event["result"], str):
+                    raise AdapterError("CLI terminal result text is invalid")
+                result_seen = True
         structured = event.get("structured_output")
         if isinstance(structured, Mapping):
             if answer_first and (event.get("type") != "result" or structured_output is not None):
@@ -942,7 +963,9 @@ def _parse_stream_json(
         if structured_output is None or len(submissions) != 1:
             raise AdapterError("CLI structured response evidence is missing or duplicated")
         responses, explanations = extract_enveloped_responses(payload, packet)
-        if extract_enveloped_responses(submissions[0], packet) != (responses, explanations):
+        if (extract_enveloped_responses(submissions[0], packet) != (responses, explanations)
+                or (result_text and result_text.strip()
+                    and extract_enveloped_responses(result_text, packet) != (responses, explanations))):
             raise AdapterError("CLI structured response sources disagree")
     else:
         responses = _extract_responses(payload, packet)

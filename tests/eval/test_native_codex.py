@@ -612,6 +612,20 @@ def test_invalid_answer_after_verified_events_preserves_identity_metrics_and_evi
         assert not is_candidate_response_failure(invalid, expected_response_ids=["opaque-1"])
 
 
+@pytest.mark.parametrize("final_file", [False, True])
+def test_codex_requires_a_single_complete_answer_message(final_file):
+    answer = '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'
+    messages = [answer, answer] if final_file else [answer[:20], answer[20:]]
+    events = [
+        {"type": "thread.started", "thread_id": "fixture-session"}, {"type": "turn.started"},
+        *[{"type": "item.completed", "item": {"type": "agent_message", "text": text}} for text in messages],
+        {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 2}},
+    ]
+    with pytest.raises(native_codex.CodexAdapterError, match="single complete answer"):
+        native_codex._parse_events("\n".join(map(json.dumps, events)), _packet(),
+                                   final_message=answer if final_file else None)
+
+
 def test_private_provisioning_rejects_ambient_codex_home_content(tmp_path: Path) -> None:
     config = _config()
     private = _provisioning(tmp_path, config)

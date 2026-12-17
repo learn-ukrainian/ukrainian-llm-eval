@@ -184,6 +184,7 @@ def run_exam(
     evidence: Callable[[str, Any], None] | None = None,
     request_budget: Any = None,
     preflight_checklist: bool = False,
+    admitted_submission: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run exactly one fresh exam session under the requested condition.
 
@@ -210,14 +211,20 @@ def run_exam(
         if evidence is not None:
             evidence("preflight", capability)
         catalog = capability.get("reference_catalog")
+        if adapters.is_answer_first(checked_config):
+            mode["reference_catalog_sha256"] = digest(catalog or [])
+        if (admitted_submission is not None
+                and mode.get("reference_catalog_sha256") != admitted_submission["reference_catalog_sha256"]):
+            raise ExamError("reference_catalog_drift")
         prompt = adapters.submission_prompt(
             checked_packet, checked_config, condition, catalog, preflight_checklist=preflight_checklist
         )
-        if adapters.is_answer_first(checked_config):
-            mode["reference_catalog_sha256"] = digest(catalog or [])
+        prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        if admitted_submission is not None and prompt_sha256 != admitted_submission["prompt_sha256"]:
+            raise ExamError("admitted_prompt_drift")
         if evidence is not None:
             evidence("prompt", {
-                "text": prompt, "sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), **mode,
+                "text": prompt, "sha256": prompt_sha256, **mode,
                 "response_schema": adapters.response_schema(
                     checked_packet, answer_first=adapters.is_answer_first(checked_config)),
             })

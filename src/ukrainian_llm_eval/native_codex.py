@@ -811,7 +811,11 @@ def _parse_events(stdout: str, packet: Mapping[str, Any], *, final_message: str 
             raise _fail("Codex CLI emitted unsupported event")
     if session is None or not turn_started or not turn_completed or not messages:
         raise _fail("Codex CLI omitted required session, usage, or response")
-    answer_content = "".join(messages)
+    if (final_message is None and len(messages) != 1) or any(
+        adapters.has_response_envelope(message) for message in messages[:-1]
+    ):
+        raise _fail("Codex CLI did not emit a single complete answer message")
+    answer_content = messages[-1]
     if final_message is not None:
         # The explicit CLI output file separates its final answer from progress
         # messages. Bind it to the final streamed message, never search backward

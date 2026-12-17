@@ -46,7 +46,10 @@ def _immutable_json(path, payload):
 
 def _research_stop_reason(result, route, config):
     """An observed overrun/identity drift stops the entire experiment."""
-    if result.get("failure_reason") == "request_budget_error":
+    failure_reason = result.get("failure_reason")
+    if failure_reason in ("reference_catalog_drift", "admitted_prompt_drift"):
+        return failure_reason
+    if failure_reason == "request_budget_error":
         return "request_budget_overrun"
     if result.get("status") != "ok" and not is_candidate_response_failure(result):
         return None
@@ -303,7 +306,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
     alone is not proof of current authorization or cost.
     The experiment-wide POSIX lock covers admission, allocation and execution.
     """
-    from .adapters import AdapterError, discover_reference_catalog, submission_prompt
+    from .adapters import AdapterError, discover_reference_catalog, is_answer_first, submission_prompt
     from .admission import admission_composite_sha256, build_admission_request, verify_admission_evidence
     from .request_budget import request_budget_attempt_id, verify_request_budget_evidence
     from .runner import _comparison
@@ -358,10 +361,12 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
             suite, route = suites[suite_id], routes[route_id]
             packet, segmentation = packets[suite_id], segment_plans[suite_id]
             config = _research_config(configs[route_id], suite, manifest["repeats"])
+            native = is_answer_first(config)
             prepared = {item["segment_id"]: item for item in segmentation["segments"]}
             records, receipts, failure = [], [], None
             # One discovery sizes every segment; the run's own preflight must match it.
             catalog, catalog_listed = None, False
+            cell_catalog_sha256 = None
             for scheduled_segment in cell["segments"]:
                 segment_id = scheduled_segment["segment_id"]
                 segment = derive_segment_packet(packet, prepared[segment_id]["item_ids"], segment_id=segment_id)
@@ -380,14 +385,22 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                                      "condition": cell["condition"], "route_sha256": route["route_sha256"],
                                      "segment_context": context}
                 receipt = existing.get(attempt_id)
-                executed_now = receipt is None
                 if receipt is not None:
                     stored_context = receipt["metadata"].get("segment_context", {})
                     admission_id = stored_context.get("admission_attempt_id")
                     if not isinstance(admission_id, str):
                         raise ExamError("research receipt lacks admission evidence")
                     admission_evidence = EvidenceStore(root / "admission-evidence").verify(admission_id)
-                    verify_admission_evidence(admission_evidence, binding, route, composite, scheduled_segment["reserved_micro_usd"])
+                    submission = verify_admission_evidence(
+                        admission_evidence, binding, route, composite, scheduled_segment["reserved_micro_usd"]
+                    )
+                    if native:
+                        if submission is None:
+                            raise ExamError("native research receipt lacks admitted submission")
+                        saved_catalog_sha256 = submission["reference_catalog_sha256"]
+                        if cell_catalog_sha256 not in (None, saved_catalog_sha256):
+                            raise ExamError("native research receipt has inconsistent catalog binding")
+                        cell_catalog_sha256 = saved_catalog_sha256
                     context.update(admission_attempt_id=admission_id, admission_receipt_sha256=digest(admission_evidence))
                     if receipt["metadata"] != expected_metadata:
                         raise ExamError("research receipt binding mismatch")
@@ -397,6 +410,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                         receipt = store.finalize(attempt_id, result, status="interrupted")
                 else:
                     request_budget = None
+                    submission = None
                     try:
                         if route_fingerprint(config, sources_urls.get(route_id)) != route["route_sha256"]:
                             raise ExamError("runtime endpoint drift")
@@ -407,8 +421,17 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                             prompt = submission_prompt(segment, config, cell["condition"], catalog)
                         except AdapterError as exc:
                             raise ExamError("candidate prompt cannot be measured") from exc
+                        prompt_bytes = prompt.encode("utf-8")
+                        if native:
+                            catalog_sha256 = digest(catalog or [])
+                            if cell_catalog_sha256 not in (None, catalog_sha256):
+                                raise ExamError("reference_catalog_drift")
+                            cell_catalog_sha256 = catalog_sha256
+                            submission = {"prompt_sha256": hashlib.sha256(prompt_bytes).hexdigest(),
+                                          "reference_catalog_sha256": catalog_sha256}
+                        probe_binding = {**binding, "native_submission": submission} if native else binding
                         request = build_admission_request(route, config, cell["condition"],
-                                                          input_utf8_bytes=len(prompt.encode()),
+                                                          input_utf8_bytes=len(prompt_bytes),
                                                           tool_policy_sha256=manifest["tool_policy_sha256"], composite_sha256=composite)
                         if sequential:
                             available = request_budget_controller.remaining_ceiling_micro_usd()
@@ -421,7 +444,7 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                             # this remainder excludes all other frozen reservations.
                             available = plan["new_spend_cap_micro_usd"] - expected_total + scheduled_segment["reserved_micro_usd"]
                         _, admission_evidence = admission_probe(route, config, cell["condition"], request=request,
-                                                                 execution_binding=binding,
+                                                                 execution_binding=probe_binding,
                                                                  reserved_micro_usd=scheduled_segment["reserved_micro_usd"],
                                                                  remaining_ceiling_micro_usd=available,
                                                                  evidence_dir=root / "admission-evidence")
@@ -429,7 +452,12 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                         verified = EvidenceStore(root / "admission-evidence").verify(admission_id)
                         if verified != admission_evidence:
                             raise ExamError("admission evidence differs from saved receipt")
-                        verify_admission_evidence(verified, binding, route, composite, scheduled_segment["reserved_micro_usd"])
+                        saved_submission = verify_admission_evidence(
+                            verified, binding, route, composite, scheduled_segment["reserved_micro_usd"]
+                        )
+                        if (saved_submission != submission
+                                or verified["metadata"]["request_sha256"] != request["request_sha256"]):
+                            raise ExamError("admission evidence differs from measured submission request")
                         context.update(admission_attempt_id=admission_id, admission_receipt_sha256=digest(verified))
                         if request_budget_controller is not None:
                             if sequential:
@@ -486,8 +514,9 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                         yield {"status": "stopped", "reason": stop["reason"]}
                         return
                     except (ExamError, OSError, TimeoutError) as exc:
+                        reason = "reference_catalog_drift" if str(exc) == "reference_catalog_drift" else "admission_failed"
                         stop = {"execution_plan_sha256": plan["execution_plan_sha256"],
-                                "reason": "admission_failed", "error_class": type(exc).__name__,
+                                "reason": reason, "error_class": type(exc).__name__,
                                 "next_attempt_id": attempt_id}
                         _immutable_json(root / "stop.json", stop)
                         yield {"status": "stopped", "reason": stop["reason"]}
@@ -497,7 +526,8 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                                                        sources_url=cell_sources,
                                                        route_sources_url=sources_urls.get(route_id),
                                                        attempt_id=attempt_id,
-                                                       segment_context=context, request_budget=request_budget)
+                                                       segment_context=context, request_budget=request_budget,
+                                                       admitted_submission=submission)
                 result = receipt["result"]
                 if route["request_budget_mechanism_sha256"] is not None:
                     if budget_store is None:
@@ -506,9 +536,6 @@ def run_research(packets, segment_plans, manifest, plan, configs, root: Path, *,
                     verify_request_budget_evidence(budget_evidence, route, config, attempt_id, result)
                 receipts.append(receipt)
                 stop_reason = _research_stop_reason(result, route, config)
-                submitted = result.get("identity", {}).get("reference_catalog_sha256")
-                if executed_now and catalog is not None and submitted not in (None, digest(catalog)):
-                    stop_reason = stop_reason or "reference_catalog_drift"
                 observed_cost = _observed_micro_usd(result, route)
                 if observed_cost is not None and observed_cost > scheduled_segment["reserved_micro_usd"]:
                     stop_reason = "cost_reservation_overrun"
