@@ -255,6 +255,12 @@ execution. Grading keys are not accepted by the executor. The candidate
 receives only its segment, shared instructions, response schema and
 condition-authorized reference tools.
 
+For native answer-first routes, the admission request measures the exact prompt
+that will be submitted, including the reference tool catalog. The catalog is
+listed once per Sources cell, and closed-book cells never contact Sources. If
+the catalog used by a run differs from the measured one, the experiment stops
+with `reference_catalog_drift`.
+
 A POSIX lock prevents concurrent executors in the same experiment directory.
 For v2 paid execution, a separate SQLite transaction serializes commitments
 across execution directories, canaries, and scored runs sharing the logical

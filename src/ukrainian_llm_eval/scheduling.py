@@ -199,7 +199,7 @@ def run_pair(packet, config, root: Path, *, sources_url=None, resume=False):
         # Check both conditions before any new provider execution.
         if slots - set(existing):
             for condition in ("closed-book", "sources"):
-                preflight(config, condition, sources_url)
+                preflight(config, condition, sources_url if condition == "sources" else None)
         failed = False
         for trial in schedule:
             slot = f"r{trial['repeat']:03d}-{trial['condition']}"
@@ -217,7 +217,8 @@ def run_pair(packet, config, root: Path, *, sources_url=None, resume=False):
                 result = receipt["result"]
             else:
                 result, receipt = execute_attempt(packet, config, trial["condition"], root / "evidence",
-                                                  sources_url=sources_url, attempt_id=slot)
+                                                  sources_url=sources_url if trial["condition"] == "sources" else None,
+                                                  route_sources_url=sources_url, attempt_id=slot)
             result = {**result, "repeat": trial["repeat"]}
             for path, payload in [
                 (root / f"{trial['repeat']:03d}-{trial['condition']}.json", result),

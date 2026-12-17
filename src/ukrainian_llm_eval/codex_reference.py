@@ -14,6 +14,7 @@ from . import adapters, codex_catalog
 from . import native_codex as native
 from .candidate_outcome import CANDIDATE_RESPONSE_ERROR
 from .codex_reference_bridge import snapshot
+from .mcp_proxy import physical_lines
 
 CONTROL_FILE = "reference-control.json"
 CONTROL_SCHEMA = "native-codex-reference-control.v1"
@@ -130,7 +131,7 @@ def identity(config: dict, condition: str, probe: native._CliProbe, catalog_iden
         "tools_sha256": adapters.digest(config["tools"] if sources else []),
         "mcp_server_identity_sha256": receipt["source_server_sha256"] if sources else None,
         "corpus_id_sha256": adapters.digest(config["corpus_id"]) if sources and config["corpus_id"] else None,
-        "max_output_tokens_configured": config["max_output_tokens"], "max_output_tokens_effective": "unknown",
+        **adapters.output_limit_metadata(config),
         "codex_tool_policy": "reference-only", **catalog_identity,
     }
 
@@ -162,7 +163,7 @@ def parse_events(stdout: str, packet: dict, tools: list[str], journal: list[dict
     pending, completed, filtered = {}, [], []
     seen = set()
     in_turn = False
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         event = adapters._strict_json_loads(line)
         if not isinstance(event, dict):
             raise native._fail("native reference event is invalid")
@@ -250,7 +251,7 @@ def run(packet, config, condition, *, sources_url, prompt, evidence=None, privat
                 raw = journal_path.read_text()
                 if evidence is not None:
                     evidence("reference_controller", {"journal": raw})
-                journal = [adapters._strict_json_loads(line) for line in raw.splitlines()]
+                journal = [adapters._strict_json_loads(line) for line in physical_lines(raw)]
         if evidence is not None:
             evidence("cli_result", {"returncode": completed.returncode,
                                      "stdout": completed.stdout, "stderr": completed.stderr})

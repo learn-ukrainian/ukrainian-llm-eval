@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Self
 
 from . import adapters, opencode_batch
-from .mcp_proxy import Bridge
+from .mcp_proxy import Bridge, sse_payloads
 
 MAX_BYTES = 2_000_000
 
@@ -32,10 +32,7 @@ def decode_stream(raw: bytes) -> dict[str, Any]:
     usage = None
     finish = None
     done = False
-    for event in raw.decode("utf-8").replace("\r\n", "\n").split("\n\n"):
-        data = "\n".join(line[5:].lstrip() for line in event.splitlines() if line.startswith("data:"))
-        if not data:
-            continue
+    for data in sse_payloads(raw.decode("utf-8")):
         if done:
             raise adapters.AdapterError("OpenCode provider data after stream end")
         if data == "[DONE]":

@@ -180,3 +180,49 @@ def test_cli_research_rejects_frozen_admission_command_before_creating_candidate
     assert result.returncode == 2
     assert not root.exists()
     assert "candidate-evidence" not in result.stdout + result.stderr
+
+
+def test_cli_native_output_default_is_frozen_and_read_by_run_research(monkeypatch, tmp_path):
+    """Catches a research command that drops or cannot read the native policy (#67)."""
+    import ukrainian_llm_eval.__main__ as cli
+    from ukrainian_llm_eval import scheduling
+
+    packets, plans, manifest, _plan, configs = inputs()
+    spec = {name: manifest[name] for name in ("protocol_sha256", "suites", "routes", "scorer_sha256",
+                                             "tool_policy_sha256", "repeats", "new_spend_cap_micro_usd")}
+    out_manifest, out_plan = tmp_path / "manifest.json", tmp_path / "plan.json"
+    argv = ("plan-research", "--specification", tmp_path / "specification.json",
+            "--manifest", out_manifest, "--execution-plan", out_plan)
+    del spec["suites"][0]["limits"]["max_output_tokens"]
+    write(tmp_path / "specification.json", spec)
+    assert invoke(*argv, cwd=tmp_path).returncode == 2
+    assert not out_manifest.exists() and not out_plan.exists()
+    spec["suites"][0]["limits"]["max_output_tokens"] = "native-default"
+    write(tmp_path / "specification.json", spec)
+    result = invoke(*argv, cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    for name, value in (("packet.json", packets["ulp"]), ("segments.json", plans["ulp"]),
+                        ("config.json", configs["fixture"]), ("spec.json", {}), ("authorization.json", {})):
+        write(tmp_path / name, value)
+    runtime = write(tmp_path / "runtime.json", {
+        "schema": "ukrainian-llm-eval.research-runtime-inputs.v1", "packets": {"ulp": "packet.json"},
+        "segment_plans": {"ulp": "segments.json"}, "configs": {"fixture": "config.json"}})
+    specs = write(tmp_path / "specs.json", {
+        "schema": "ukrainian-llm-eval.research-admission-specs.v1", "routes": {"fixture": "spec.json"}})
+    authorizations = write(tmp_path / "authorizations.json", {
+        "schema": "ukrainian-llm-eval.research-operator-authorizations.v1", "routes": {"fixture": "authorization.json"}})
+    seen = []
+
+    def run_research(_packets, _plans, frozen, plan, configs, *_args, **_kwargs):
+        seen.append((frozen, scheduling._research_config(configs["fixture"], frozen["suites"][0], frozen["repeats"])))
+        return iter(())
+
+    monkeypatch.setattr(cli, "run_research", run_research)
+    cli.execute(cli.parser().parse_args([
+        "run-research", "--inputs", str(runtime), "--manifest", str(out_manifest), "--execution-plan", str(out_plan),
+        "--execution-root", str(tmp_path / "root"), "--admission-specs", str(specs),
+        "--operator-authorizations", str(authorizations)]))
+    frozen, effective = seen[0]
+    assert frozen["suites"][0]["limits"]["max_output_tokens"] == "native-default"
+    assert effective["max_output_tokens"] == "native-default"
