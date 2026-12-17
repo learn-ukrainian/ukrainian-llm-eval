@@ -30,8 +30,9 @@ references, previous responses or reservation amounts.
 Identity covers the declared files. It does not freeze shared libraries, the
 standard library, the operating system or undeclared imports. The command is a
 trusted integration, not a sandbox for hostile programs. Unsupported runtime
-shapes fail closed. A probe must use real read-only provider sources to support
-its claims; file hashes alone cannot prove those claims true.
+shapes fail closed. Entitlement claims require fresh read-only provider
+sources. The [Opus 5.5 check](#claude-opus-55-model-canary) additionally
+consumes up to one native subscription turn to verify the model.
 
 ## Fresh claims and authorization
 
@@ -151,9 +152,9 @@ tokenizer; route-specific mechanism evidence remains an inaugural-run gate.
 ## Bundled native subscription collectors
 
 `tools/admission/native_probe.py` is a standard-library trusted integration for
-Codex/Astra, Claude/Fable and Antigravity/Gemini, at low, medium and high effort.
-It implements the existing request-v1/result-v2 contracts; it does not run a
-candidate, onboard an account, request token refresh, or discover credentials. Copy
+Codex/Astra, Claude and Antigravity/Gemini, at low, medium and high effort.
+It implements the existing request-v1/result-v2 contracts. It never sends
+benchmark text, onboards an account, requests token refresh or discovers credentials. Copy
 these five source files from the reviewed checkout when assembling a command
 spec; they are operator tools, not dependencies of the installed evaluator.
 Declare `native_probe.py` as the script, the other four Python files as
@@ -170,10 +171,10 @@ admission evidence retention still belongs to `invoke_validated_admission`.
 
 ### Provider status and credential boundary
 
-| Route | Fresh read-only sources | Deliberate rejection cases |
+| Route | Fresh sources | Deliberate rejection cases |
 | --- | --- | --- |
 | Codex | Initialized native app-server `account/read` with `refreshToken:false`, `account/rateLimits/read`, `model/list` | Non-ChatGPT/unknown plan; unavailable included-usage permission; missing backend account ID; unknown/enabled credits; missing selected quota bucket or model/effort |
-| Claude | Native `auth status --json`; authenticated OAuth profile and usage using the same explicit bearer | Unsupported or inactive personal Max profile; profile/native account mismatch; extra usage not explicitly false; missing, ambiguous or exhausted global/Fable quota |
+| Claude | Native `auth status --json`, OAuth profile and usage with the same explicit bearer, plus a native model check for Opus 5.5 | Unsupported or inactive personal Max profile, account mismatch, extra usage not explicitly false, exhausted or ambiguous applicable quota, missing model proof for Opus 5.5 |
 | Antigravity | Same-token Google userinfo; fresh owned native `RetrieveUserQuotaSummary` and `GetUserStatus` | Unverified principal; unsupported current user tier; wrong exact model/enum; missing or exhausted model/group quotas |
 
 Codex requires an explicitly provisioned `CODEX_HOME`. Use the evaluator's fresh
@@ -251,8 +252,9 @@ only proves identity; it does not prove entitlement, capacity or billing control
 
 ### Claude current entitlement and family quota
 
-The collector currently supports the observed personal Max 5x route for exact
-`claude-fable-5-1`: native subscription type `max`, fresh organization status
+The collector checks the personal Max 5x route for `claude-fable-5-1`,
+`claude-sonnet-5`, `claude-opus-5` and `claude-opus-5-5`. It requires
+native subscription type `max`, fresh organization status
 `active`, billing type `stripe_subscription`, and rate-limit tier
 `default_claude_max_5x`. Other tiers and plans remain unsupported until their
 current entitlement and billing semantics are reviewed. Cached login alone
@@ -272,6 +274,53 @@ quota, including entries whose
 UI `is_active` flag is false. Global five-hour and weekly windows must also
 remain available. Explicit `extra_usage.is_enabled: false` and same-account,
 same-organization correlation are still mandatory.
+
+### Claude Opus 5.5 model canary
+
+Only the CTO may run the pilot canary. The status-only diagnostic
+`--inspect-subscription` never requests a model turn. Both normal V2 admission
+for `claude-opus-5-5` and the explicit canary below require fresh model proof.
+Each invocation may consume one subscription turn. Other Claude models retain
+their status-only checks.
+
+Use the reviewed private configuration for `provider=claude`,
+`model=claude-opus-5-5`, `effort=high`, with the pinned `binary`,
+`runtime_files` and frozen `entitlement` described below. Independently pin
+the selected account digest first. Use the already provisioned native login
+and same-account status environment described above. If the login uses
+`CLAUDE_CONFIG_DIR`, preserve that selection for both native processes.
+An API key or Anthropic auth-token override in the probe environment blocks
+even the status child. Never supply the status bearer to the child.
+
+```sh
+timeout --signal=INT --kill-after=10s 180s .venv/bin/python tools/admission/native_probe.py \
+  "$PRIVATE_CONFIG" --inspect-claude-model
+```
+
+GNU `timeout` allows 180 seconds including OAuth pacing and existing status
+backoff, then 10 seconds for cleanup. The model child has a 30-second stream
+deadline, one turn, a 64-token output setting, no tools, no model fallback
+and zero configured retries. Stop on timeout or refusal. Keep only the exit
+status and sanitized summary privately. Success requires exit zero, a fresh
+`observed_at`, `same_account: true`, `extra_usage_explicitly_disabled: true`,
+`verified_model: claude-opus-5-5` and `admission: false`. Never reuse this
+diagnostic as admission evidence.
+
+After the status checks, the probe asks the same restricted model process to
+[initialize](https://code.claude.com/docs/en/agent-sdk/typescript#accountinfo)
+before sending a fixed, non-benchmark prompt. It requires the fresh control
+request ID and matching first-party Max login, email and organization UUID.
+The public account shape does not guarantee a UUID in `account.organization`.
+A name or absent UUID yields `native_organization_uuid_unverified` before
+the prompt. Synthetic success does not establish support in an installed CLI.
+
+The [CLI stream](https://code.claude.com/docs/en/cli-reference) must carry
+the fresh session ID, exact init model, and at least one top-level assistant
+message with explicit `parent_tool_use_id: null` and exact `message.model`.
+The single final successful result must agree in its sole `modelUsage` key
+and any `canonicalModel`. Missing or conflicting evidence, trailing events,
+tool activity and nonzero exit refuse. Prompt text, returned text and Opus
+quota labels cannot establish model identity. Effective effort stays unknown.
 
 ### Claude exact-model refusal controls
 

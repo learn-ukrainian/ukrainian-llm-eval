@@ -32,6 +32,12 @@ def _integer(value):
     return value
 
 
+def _preflight_input_tokens(value):
+    if not 0 < _integer(value) <= 64_000:
+        raise ExamError("invalid native preflight input")
+    return value
+
+
 def _sha(value):
     if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
         raise ExamError("invalid admission digest")
@@ -156,10 +162,15 @@ def validate_admission_result(result, request, route, config, *, reserved_micro_
         account_fields.update({"subscription_status", "paid_fallback_enabled", "status_observed_at"})
     entitlement, account = _record(result["entitlement"], route["entitlement_evidence_sha256"],
                                    entitlement_fields, account_fields, "entitlement")
+    health_fields = {"healthy", "input_fits", "required_input_tokens"}
+    if live_subscription and request["model"] == "claude-opus-5-5":
+        health_fields.add("preflight_input_tokens")
     capability, health = _record(result["capability"], route["capability_evidence_sha256"],
                                  {"route_sha256", "model", "effort", "context_input_tokens", "max_output_tokens",
                                   "max_tool_calls", "timeout_seconds", "tool_policy_sha256"},
-                                 {"healthy", "input_fits", "required_input_tokens"}, "capability")
+                                 health_fields, "capability")
+    if "preflight_input_tokens" in health:
+        _preflight_input_tokens(health["preflight_input_tokens"])
     if any(state["route_sha256"] != route["route_sha256"] for state in (pricing, entitlement, capability)):
         raise ExamError("admission route identity drift")
     if pricing["currency"] != "USD":

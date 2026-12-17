@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import codex_status
+import probe_common
 import subscription_status
 from probe_common import (
     MAX_BYTES,
@@ -33,8 +34,7 @@ def collect(config, requested_at=None):
         values = codex_status.collect(config)
         identity = codex_status.normalize(*values[:-1], config["model"], config["effort"], config["quota_key"])
     elif provider == "claude":
-        values = subscription_status.collect_claude(config)
-        identity = subscription_status.normalize_claude(*values[:-1], config["model"])
+        return subscription_status.verify_claude(config)
     elif provider == "agy":
         values = subscription_status.collect_agy(config, requested_at=requested_at)
         identity = subscription_status.normalize_agy(*values[:-1], config["model"], config["effort"])
@@ -218,6 +218,9 @@ def build_result(request, config, observation, support):
     def record(state, observed):
         return {"state": state, "state_sha256": digest(state), "observed": observed}
 
+    health = {"healthy": True, "input_fits": True, "required_input_tokens": required_input}
+    if config["model"] == subscription_status.OPUS:
+        health["preflight_input_tokens"] = integer(observation.get("preflight_input_tokens"), 1)
     return {"schema": "ukrainian-llm-eval.admission-result.v2", "nonce": request["nonce"],
             "request_sha256": request["request_sha256"], "observed_at": observed_at,
             "pricing": record(pricing, {"conservative_segment_cost_micro_usd": cost,
@@ -225,24 +228,34 @@ def build_result(request, config, observation, support):
             "entitlement": record(entitlement, {"eligible": True, "credit_available_micro_usd": None,
                 "subscription_status": "active", "paid_fallback_enabled": False,
                 "status_observed_at": observation["status_observed_at"]}),
-            "capability": record(capability, {"healthy": True, "input_fits": True,
-                                              "required_input_tokens": required_input})}
+            "capability": record(capability, health)}
 
 
 def main():
     diagnostics = []
-    inspect = len(sys.argv) == 3 and sys.argv[2] in {"--inspect-codex", "--inspect-subscription"}
+    inspect = len(sys.argv) == 3 and sys.argv[2] in {
+        "--inspect-codex", "--inspect-subscription", "--inspect-claude-model"}
     try:
         if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and not inspect):
             fail("invalid_arguments")
         path = Path(sys.argv[1])
         config = parse(path.read_bytes())
         identity = verified_runtime(config)
+        if __name__ == "__main__" and config["provider"] == "claude" and config["model"] == subscription_status.OPUS:
+            # One isolated pilot command. Keep OAuth pacing, refuse a 429 immediately.
+            probe_common._PROVIDER_429_BACKOFF_SECONDS = ()
         if len(sys.argv) == 3:
             if sys.argv[2] == "--inspect-codex":
                 if config["provider"] != "codex":
                     fail("provider_unsupported")
                 result = inspect_codex(config, diagnostics)
+            elif sys.argv[2] == "--inspect-claude-model":
+                if config["provider"] != "claude" or config["model"] != subscription_status.OPUS:
+                    fail("provider_unsupported")
+                observation = collect(config)
+                result = {"admission": False, "observed_at": observation["status_observed_at"],
+                          "same_account": True, "extra_usage_explicitly_disabled": True,
+                          "verified_model": subscription_status.OPUS}
             else:
                 result = inspect_subscription(config, diagnostics)
         else:
@@ -261,7 +274,7 @@ def main():
             print(canonical({"failure": str(exc), "rpc": diagnostics}).decode(), file=sys.stderr)
         else:
             print(str(exc), file=sys.stderr)
-    except Exception:  # noqa: BLE001 -- never expose provider/error/credential data
+    except (Exception, KeyboardInterrupt):  # noqa: BLE001 -- never expose provider/error/credential data
         print("probe_failed", file=sys.stderr)
     return 1
 
