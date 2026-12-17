@@ -218,6 +218,9 @@ def build_result(request, config, observation, support):
     def record(state, observed):
         return {"state": state, "state_sha256": digest(state), "observed": observed}
 
+    health = {"healthy": True, "input_fits": True, "required_input_tokens": required_input}
+    if config["model"] == subscription_status.OPUS:
+        health["preflight_input_tokens"] = integer(observation.get("preflight_input_tokens"), 1)
     return {"schema": "ukrainian-llm-eval.admission-result.v2", "nonce": request["nonce"],
             "request_sha256": request["request_sha256"], "observed_at": observed_at,
             "pricing": record(pricing, {"conservative_segment_cost_micro_usd": cost,
@@ -225,8 +228,7 @@ def build_result(request, config, observation, support):
             "entitlement": record(entitlement, {"eligible": True, "credit_available_micro_usd": None,
                 "subscription_status": "active", "paid_fallback_enabled": False,
                 "status_observed_at": observation["status_observed_at"]}),
-            "capability": record(capability, {"healthy": True, "input_fits": True,
-                                              "required_input_tokens": required_input})}
+            "capability": record(capability, health)}
 
 
 def main():

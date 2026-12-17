@@ -105,7 +105,7 @@ def _verified_login(config):
 def verify_claude(config):
     auth, env, observation = _verified_login(config)
     if config["model"] == OPUS:
-        _probe_opus(config, auth, env)
+        observation["preflight_input_tokens"] = _probe_opus(config, auth, env)
     return observation
 
 
@@ -307,7 +307,9 @@ def _check_model(events, session, limit=OPUS_PROBE_OUTPUT_TOKENS):
 
 def _probe_opus(config, auth, env):
     """One fresh, tool-free turn. Never take model evidence from a saved receipt."""
-    _opus_turn(config, auth, env, "Reply only OK.", OPUS_PROBE_OUTPUT_TOKENS)
+    terminal = _opus_turn(config, auth, env, "Reply only OK.", OPUS_PROBE_OUTPUT_TOKENS)
+    return sum(probe_common.integer(terminal["usage"].get(key)) for key in (
+        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
 
 
 def _opus_turn(config, auth, env, prompt, limit, *, controls_sha256=None, deadline=None):

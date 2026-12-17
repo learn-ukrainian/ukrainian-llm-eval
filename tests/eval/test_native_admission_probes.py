@@ -159,7 +159,8 @@ def opus_stream():
          "content": [{"type": "text", "text": "synthetic-private " + OPUS}]}},
         {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
          "result": "synthetic-private " + OPUS, "total_cost_usd": 123.45,
-         "usage": {"output_tokens": 1},
+         "usage": {"output_tokens": 1, "input_tokens": 42, "cache_read_input_tokens": 60000,
+                   "cache_creation_input_tokens": 3958},
          "modelUsage": {OPUS: {"canonicalModel": OPUS, "outputTokens": 1, "provider": "firstParty"}}},
     ]
 
@@ -282,9 +283,21 @@ def test_opus_fresh_one_turn_result_passes_strict_controller_without_private_fie
     result = probe.build_result(req, cfg, probe.collect(cfg, req["requested_at"]), support())
     assert_controller_accepts(result, req, cfg)
     assert result["capability"]["state"]["model"] == OPUS
+    assert result["capability"]["observed"]["preflight_input_tokens"] == 64000
     assert b"synthetic" not in common.canonical(result)
     assert opus_native.stages() == ["auth", "child", "prompt"]
     assert opus_native.calls == [subscriptions.CLAUDE + "profile", subscriptions.CLAUDE + "usage", "pace"]
+
+
+def test_opus_controller_refuses_cache_inclusive_preflight_above_ceiling(opus_native):
+    opus_native.fixture["events"][-1]["usage"]["cache_creation_input_tokens"] += 1
+    cfg = opus_native.prepare()
+    req = request()
+    req.update(model=OPUS, effort="high")
+    rehash(req)
+    result = probe.build_result(req, cfg, probe.collect(cfg, req["requested_at"]), support())
+    with pytest.raises(ValueError, match="native preflight input"):
+        assert_controller_accepts(result, req, cfg)
 
 
 @pytest.mark.parametrize("defect", ["success", "exit", "junk", "duplicate_key", "stale", "echo", "conflict", "route"])

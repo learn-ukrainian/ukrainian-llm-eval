@@ -142,10 +142,15 @@ def _cell(route, prompt):
 
 
 def freeze(specification, builder: bytes, root: Path):
-    """Expand a reviewed specification into a closed, deterministic 20 by 4 plan."""
+    """Freeze 20 by 4 cells. Only fixtures supply a synthetic preflight count in the plan."""
     spec = deepcopy(specification)
-    _fields(spec, "mode revision builder_sha256 prompts rubric routes")
+    fields = "mode revision builder_sha256 prompts rubric routes"
+    if isinstance(spec, dict) and spec.get("mode") == "fixture":
+        fields += " fixture_preflight_input_tokens"
+    _fields(spec, fields)
     _require(spec["mode"] in ("fixture", "study"), "unknown writing mode")
+    if spec["mode"] == "fixture":
+        admission._preflight_input_tokens(spec["fixture_preflight_input_tokens"])
     _require(re.fullmatch("[0-9a-f]{40}", _text(spec["revision"])), "invalid revision")
     _require(builder and _hash(builder) == spec["builder_sha256"], "builder artifact drift")
     _text(spec["rubric"])
@@ -210,6 +215,13 @@ def _validate(manifest, pin, builder, root, *, offline_copy=False):
     return expected
 
 
+def _auth_evidence(route, command_sha256, state_hashes):
+    evidence = {name + "_evidence_sha256": value for name, value in state_hashes.items()}
+    evidence["admission_command_sha256"] = command_sha256
+    _require(digest(evidence) == route["auth_evidence_sha256"], "unapproved admission source or state")
+    return evidence
+
+
 def admission_parameters(plan, model, command, credential_sha256, authorization, states):
     """Build the existing controller arguments for one independently authorized preflight.
 
@@ -228,9 +240,7 @@ def admission_parameters(plan, model, command, credential_sha256, authorization,
     if model == wire.OPUS:
         wire._native_command(command)
     _fields(states, "pricing entitlement capability")
-    evidence = {name + "_evidence_sha256": digest(state) for name, state in states.items()}
-    evidence["admission_command_sha256"] = command_id
-    _require(digest(evidence) == frozen["auth_evidence_sha256"], "unapproved admission source or state")
+    evidence = _auth_evidence(frozen, command_id, {name: digest(state) for name, state in states.items()})
     _require(states["entitlement"]["account_sha256"] == account, "admission account mismatch")
     billing = frozen["billing"]
     rates = billing.get("upper", {"input": 0, "output": 0})
@@ -330,6 +340,15 @@ def _preflight(store, link, pin, model, route):
         == (admission.LIVE_SUBSCRIPTION_RESULT_SCHEMA if model == wire.OPUS else admission.RESULT_SCHEMA),
         "unbound writing admission",
     )
+    state_hashes = {name: receipt.get(name + "_state_sha256") for name in ("pricing", "entitlement", "capability")}
+    _auth_evidence(route, item["metadata"]["command_sha256"], state_hashes)
+    for name, expected in state_hashes.items():
+        _require(
+            result[name]["state_sha256"] == digest(result[name]["state"]) == expected,
+            "admission state differs from receipt",
+        )
+    if model == wire.OPUS:
+        admission._preflight_input_tokens(result["capability"]["observed"].get("preflight_input_tokens"))
     return item, request, result
 
 
@@ -376,13 +395,15 @@ def _release(plan, pin, root, path):
             "attempt_id": item["attempt_id"],
             "final_sha256": item["final_sha256"],
         }
+        if model == wire.OPUS:
+            links[model]["preflight_input_tokens"] = result["capability"]["observed"]["preflight_input_tokens"]
     return wire.StudyTransport(plan, release, deadline), links
 
 
 def _metadata(plan, pin, cell):
     spec = plan["specification"]
     prompt = next(p for p in spec["prompts"] if p["id"] == cell["prompt_id"])
-    return {
+    metadata = {
         "denominator": 1,
         "schema": SCHEMA,
         "mode": spec["mode"],
@@ -395,6 +416,9 @@ def _metadata(plan, pin, cell):
         "builder_sha256": spec["builder_sha256"],
         "rubric_sha256": plan["rubric_sha256"],
     }
+    if cell["model"] == wire.OPUS and spec["mode"] == "fixture":
+        metadata["preflight_input_tokens"] = spec["fixture_preflight_input_tokens"]
+    return metadata
 
 
 def _commitment(metadata, counter):
@@ -447,8 +471,12 @@ def _outcome(metadata, events, reason):
     raw = base64.b64decode(events["raw_response"], validate=True)
     try:
         answer = wire.answer(model, raw, commitment.get("input_tokens"), cell["max_combined_output_tokens"])
-        if metadata["mode"] == "study":
-            _require(answer["input_tokens"] <= wire.MAX_INPUT, "excessive study input")
+        if model == wire.OPUS:
+            # Native usage includes client framing. The supplied prompt is bounded separately at freeze.
+            source = metadata["admission"] if metadata["mode"] == "study" else metadata
+            _require(
+                answer["input_tokens"] <= source["preflight_input_tokens"] + wire.MAX_INPUT, "excessive native input"
+            )
     except ValueError:
         if reason == "response_rejected":
             return result
@@ -574,14 +602,22 @@ def _history(store, ledger, plan, pin, *, recover):
         metadata = _metadata(plan, pin, cell)
         if metadata["mode"] == "study":
             link = item["metadata"].get("admission")
-            _fields(link, "attempt_id final_sha256 release_sha256")
-            _sha(link["release_sha256"], "release")
             model = cell["model"]
-            if admissions.get(model) != link:
+            fields = "attempt_id final_sha256 release_sha256"
+            _fields(link, fields + (" preflight_input_tokens" if model == wire.OPUS else ""))
+            _sha(link["release_sha256"], "release")
+            link_sha256 = digest(link)
+            if admissions.get(model) != link_sha256:
                 directory = store.root.parent / "admissions"
                 _check_dir(directory, "writing admissions")
-                _preflight(EvidenceStore(directory), link, pin, model, metadata["route"])
-                admissions[model] = link
+                _, _, result = _preflight(EvidenceStore(directory), link, pin, model, metadata["route"])
+                if model == wire.OPUS:
+                    _require(
+                        admission._preflight_input_tokens(link["preflight_input_tokens"])
+                        == result["capability"]["observed"]["preflight_input_tokens"],
+                        "native preflight input drift",
+                    )
+                admissions[model] = link_sha256
             metadata["admission"] = link
         _require(
             digest(item["metadata"]) == digest(metadata) and item["denominator"] == 1, "writing attempt custody drift"

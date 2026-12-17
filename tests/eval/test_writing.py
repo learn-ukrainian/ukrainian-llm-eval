@@ -25,7 +25,7 @@ BUILDER = b"synthetic writing builder"
 RATES = {wire.SOL: (2, 10, 2, 10), wire.ASTRA: (8, 40, 16, 60), wire.NEON: (3, 15, 3, 15)}
 
 
-def specification():
+def specification(mode="fixture"):
     prompts = []
     for kind, number in (("word", 8), ("sentence", 8), ("story", 4)):
         for n in range(number):
@@ -71,7 +71,8 @@ def specification():
             "billing": billing,
         }
     return {
-        "mode": "fixture",
+        "mode": mode,
+        **({"fixture_preflight_input_tokens": 10_000} if mode == "fixture" else {}),
         "revision": "a" * 40,
         "builder_sha256": hashlib.sha256(BUILDER).hexdigest(),
         "prompts": prompts,
@@ -234,7 +235,7 @@ def test_freeze_rejects_unreviewed_material_and_route_drift(tmp_path, defect):
 
 def test_study_and_unattested_native_identity_stop_before_any_transport(tmp_path):
     root = tmp_path / "pilot"
-    args = inputs(root, dict(specification(), mode="study"))
+    args = inputs(root, specification("study"))
     with pytest.raises(ValueError, match="entitlement"):
         writing.run(*args, fixture=tape(args[0]))
     args = inputs(root)
@@ -461,7 +462,7 @@ def _native_fixture(directory, states):
         "apiProvider": "firstParty",
     }
     events = opus_stream()
-    events[-1]["usage"].update(input_tokens=42, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    events[-1]["usage"].update(input_tokens=42, cache_read_input_tokens=9000, cache_creation_input_tokens=958)
     binary = directory / "synthetic-claude"
     binary.write_text(
         f"#!{sys.executable}\nauth={auth!r}\nchild={child!r}\nevents={events!r}\n"
@@ -481,6 +482,8 @@ print(json.dumps({"type":"control_response","response":{"subtype":"success",
     "request_id":init["request_id"],"response":{"account":child}}}), flush=True)
 message = json.loads(input())
 text = message["message"]["content"]
+if os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] != "64":
+    events[-1]["usage"]["input_tokens"] += 8000 + int((root / "excess-input").exists())
 with (root / "turns").open("a") as f:
     print(os.environ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], text, file=f)
 if (root / "wrong-model").exists():
@@ -590,7 +593,7 @@ def study(tmp_path, monkeypatch, capsys):
     executable = tmp_path / "runtime"
     shutil.copyfile(sys.executable, executable)
     executable.chmod(0o700)
-    spec = dict(specification(), mode="study")
+    spec = specification("study")
     expiry = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     entries, frozen = {}, {}
     for model, route in spec["routes"].items():
@@ -727,6 +730,39 @@ def study(tmp_path, monkeypatch, capsys):
     return plan, release, invoke
 
 
+def test_offline_preflight_rejects_resealed_command_or_state_outside_frozen_route(study, tmp_path):
+    plan, release, _ = study
+    store = EvidenceStore(tmp_path / "pilot" / "admissions")
+    link = release["routes"][wire.OPUS]
+    route = plan["specification"]["routes"][wire.OPUS]
+    pin = digest(plan)
+    original, request, result = writing._preflight(store, link, pin, wire.OPUS, route)
+    _, records, _ = store._read_verified_attempt(link["attempt_id"])
+    for field in ("command", "pricing", "entitlement", "capability", "payload"):
+        metadata = original["metadata"].copy()
+        process = records[2]["payload"].copy()
+        receipt = original["result"].copy()
+        changed = result.copy()
+        if field == "command":
+            metadata["command_sha256"] = process["command_identity_sha256"] = digest("other command")
+        elif field == "payload":
+            changed["pricing"] = dict(result["pricing"], state={})
+            receipt["result_sha256"] = digest(changed)
+        else:
+            state = dict(result[field]["state"], route_sha256=digest("other route"))
+            changed[field] = dict(result[field], state=state, state_sha256=digest(state))
+            receipt[field + "_state_sha256"] = digest(state)
+            receipt["result_sha256"] = digest(changed)
+        attempt = store.start(metadata)
+        attempt.append("admission_request", request)
+        attempt.append("admission_process", process)
+        attempt.append("admission_result", changed)
+        resealed = attempt.finalize(receipt)
+        error = "admission state differs from receipt" if field == "payload" else "unapproved admission source or state"
+        with pytest.raises(ValueError, match=error):
+            writing._preflight(store, resealed, pin, wire.OPUS, route)
+
+
 def _record_paid(plan, root, monkeypatch, *, timeout=None):
     """Observe actual HTTPS arguments and the full committed hold at each send."""
     sent = []
@@ -787,6 +823,56 @@ def _record_paid(plan, root, monkeypatch, *, timeout=None):
     return sent
 
 
+def test_fixture_refuses_excessive_or_invalid_preflight_before_any_turn(tmp_path):
+    for value in (0, True, 64001):
+        with pytest.raises(ValueError, match="native preflight input|non-negative integer"):
+            inputs(tmp_path, dict(specification(), fixture_preflight_input_tokens=value))
+    inputs(tmp_path, dict(specification(), fixture_preflight_input_tokens=64000))
+
+
+def test_fixture_native_usage_includes_cache_and_rejects_one_token_over_measured_allowance(tmp_path):
+    args = inputs(tmp_path / "pilot")
+    plan = args[0]
+    fixture = tape(plan)
+    exact, over = [c for c in plan["cells"] if c["model"] == wire.OPUS][:2]
+    for cell, extra in ((exact, 8000), (over, 8001)):
+        reply = response(wire.OPUS)
+        reply["usage"].update(input_tokens=42 + extra, cache_read_input_tokens=9000, cache_creation_input_tokens=958)
+        fixture["replies"][cell["attempt_id"]][cell["request_sha256"]] = encoded(reply)
+    report = writing.run(*args, fixture=fixture)
+    assert report["failed"] == 1 and writing.verify(*args) == report
+    store = EvidenceStore(args[-1] / "evidence")
+    assert store.verify(exact["attempt_id"])["result"]["answer"]["input_tokens"] == 18000
+    assert store.verify(over["attempt_id"])["result"]["failure"] == "response_rejected"
+
+
+def test_study_native_usage_one_token_over_measured_allowance_stops_after_first_turn(study, tmp_path, monkeypatch):
+    plan, _, invoke = study
+    root = tmp_path / "pilot"
+    (tmp_path / "excess-input").touch()
+    sent = _record_paid(plan, root, monkeypatch)
+    invoke()
+    assert len(sent) == 6 and len((tmp_path / "turns").read_text().splitlines()) == 2
+    item = EvidenceStore(root / "evidence").verify(plan["cells"][3]["attempt_id"])
+    assert item["metadata"]["admission"]["preflight_input_tokens"] == 10000
+    assert item["result"]["failure"] == "response_rejected"
+
+    # A new sample seal cannot raise the allowance recorded by the original admission.
+    store = EvidenceStore(root / "evidence")
+    replay = EvidenceStore(root / "replay")
+    for key in store.list_attempts():
+        if key != item["attempt_id"]:
+            shutil.copytree(store.attempts_root / key, replay.attempts_root / key)
+    item["metadata"]["admission"]["preflight_input_tokens"] += 1
+    attempt = replay.start(item["metadata"], attempt_id=item["attempt_id"])
+    _, records, _ = store._read_verified_attempt(item["attempt_id"])
+    for event in records[1:]:
+        attempt.append(event["kind"], event["payload"])
+    attempt.finalize(item["result"], status=item["terminal_status"])
+    with pytest.raises(ValueError, match="native preflight input drift"):
+        writing._history(replay, ledger(root), plan, digest(plan), recover=False)
+
+
 def test_released_cli_uses_same_account_and_exact_bytes_for_all_80_cells_without_repeating_preflight(
     study, tmp_path, monkeypatch
 ):
@@ -795,6 +881,8 @@ def test_released_cli_uses_same_account_and_exact_bytes_for_all_80_cells_without
     sent = _record_paid(plan, root, monkeypatch)
     report = invoke(status=0)
     assert report["mode"] == "study" and report["attempts"] == report["completed"] == 80
+    native = EvidenceStore(root / "evidence").verify(plan["cells"][3]["attempt_id"])
+    assert native["result"]["answer"]["input_tokens"] == 18000
     assert report["ledger"]["reservation_count"] == 60
     assert report["ledger"]["usage_upper_bounds_micro_usd"] == 6_760_000 + 60 * 5
     assert sent == [
