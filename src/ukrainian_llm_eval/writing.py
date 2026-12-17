@@ -23,6 +23,7 @@ from .scheduling import _lock
 from .spending_ledger import SharedSpendingLedger, SpendingCapExceeded
 
 SCHEMA = "ukrainian-llm-eval.writing.v1"
+EXTENDED_SCHEMA = "ukrainian-llm-eval.writing.v2"
 CAP = 25_000_000
 LEDGER_POLICY = {"ledger_id": "writing-pilot", "cap_micro_usd": CAP, "gross_cap_micro_usd": CAP}
 SPENDING_POLICY = {
@@ -35,6 +36,11 @@ SPENDING_POLICY = {
     "cap_stop": "not_executed_budget",
 }
 MIX = {"word": 8, "sentence": 8, "story": 4}
+# Each schedule pins its own attempt namespace and full-limit tariffs before count fees.
+SCHEDULES = {
+    20: (SCHEMA, MIX, (5_720_000, 8_120_000)),
+    24: (EXTENDED_SCHEMA, {**MIX, "explanation": 4}, (7_696_000, 10_832_000)),
+}
 PENDING = "pending_independent_blind_scoring"
 
 
@@ -116,7 +122,7 @@ def _pair(route, prompt):
     )
 
 
-def _cell(route, prompt):
+def _cell(schema, route, prompt):
     count, generation = _pair(route, prompt)
     limit = wire.LIMITS[prompt["kind"]]
     standard = upper = fee = 0
@@ -126,7 +132,7 @@ def _cell(route, prompt):
         upper = _price(billing["upper"], wire.MAX_INPUT, limit)
         fee = billing["counter_max_micro_usd"]
     return {
-        "attempt_id": digest([SCHEMA, prompt["id"], generation.model]),
+        "attempt_id": digest([schema, prompt["id"], generation.model]),
         "model": generation.model,
         "prompt_id": prompt["id"],
         "route_sha256": digest(route),
@@ -142,7 +148,7 @@ def _cell(route, prompt):
 
 
 def freeze(specification, builder: bytes, root: Path):
-    """Freeze 20 by 4 cells. Only fixtures supply a synthetic preflight count in the plan."""
+    """Freeze one complete four-model schedule with its installed implementation."""
     spec = deepcopy(specification)
     fields = "mode revision builder_sha256 prompts rubric routes"
     if isinstance(spec, dict) and spec.get("mode") == "fixture":
@@ -155,7 +161,8 @@ def freeze(specification, builder: bytes, root: Path):
     _require(builder and _hash(builder) == spec["builder_sha256"], "builder artifact drift")
     _text(spec["rubric"])
     prompts = spec["prompts"]
-    _require(isinstance(prompts, list) and len(prompts) == 20, "expected 20 writing prompts")
+    _require(isinstance(prompts, list) and len(prompts) in SCHEDULES, "expected 20 or 24 writing prompts")
+    schema, mix, tariffs = SCHEDULES[len(prompts)]
     ids, inputs = set(), set()
     for prompt in prompts:
         _fields(prompt, "id kind input input_sha256 provenance")
@@ -167,13 +174,15 @@ def freeze(specification, builder: bytes, root: Path):
         )
         inputs.add(unicodedata.normalize("NFC", prompt["input"].strip()))
     _require(
-        len(ids) == len(inputs) == 20 and Counter(_text(p["kind"]) for p in prompts) == MIX,
+        len(ids) == len(inputs) == len(prompts) and Counter(_text(p["kind"]) for p in prompts) == mix,
         "writing prompt mix or uniqueness mismatch",
     )
     routes = spec["routes"]
     _require(isinstance(routes, dict) and set(routes) == set(wire.MODELS), "wrong writing models")
     for model in wire.MODELS:
         _route(model, routes[model])
+        if schema == EXTENDED_SCHEMA and model != wire.OPUS:
+            _require(routes[model]["billing"]["kind"] == "existing_credit", "24 prompts require existing credit")
     sol, astra = routes[wire.SOL], routes[wire.ASTRA]
     _require(
         sol["account_sha256"] == astra["account_sha256"] and len({r["account_sha256"] for r in routes.values()}) == 3,
@@ -181,15 +190,15 @@ def freeze(specification, builder: bytes, root: Path):
     )
     for key in ("kind", "credit_available_micro_usd"):
         _require(sol["billing"][key] == astra["billing"][key], "Codex B funding drift")
-    cells = [_cell(routes[m], p) for p in prompts for m in wire.MODELS]
+    cells = [_cell(schema, routes[m], p) for p in prompts for m in wire.MODELS]
     fees = sum(c["counter_max_micro_usd"] for c in cells)
     maximum = sum(c["maximum_micro_usd"] for c in cells)
     standard = sum(c["standard_micro_usd"] for c in cells)
-    _require((standard, maximum - fees) == (5_720_000, 8_120_000), "pilot tariff totals drift")
+    _require((standard, maximum - fees) == tariffs, "pilot tariff totals drift")
     if maximum > CAP:
         raise SpendingCapExceeded("writing schedule including count fees exceeds gross cap")
     return {
-        "schema": SCHEMA,
+        "schema": schema,
         "specification": spec,
         "implementation_sha256": implementation_sha256(),
         "root_sha256": digest(str(root.resolve())),
@@ -405,7 +414,7 @@ def _metadata(plan, pin, cell):
     prompt = next(p for p in spec["prompts"] if p["id"] == cell["prompt_id"])
     metadata = {
         "denominator": 1,
-        "schema": SCHEMA,
+        "schema": plan["schema"],
         "mode": spec["mode"],
         "manifest_sha256": pin,
         "cell": cell,
@@ -596,6 +605,7 @@ def _history(store, ledger, plan, pin, *, recover):
         "missing, foreign or out-of-sequence writing attempt",
     )
     admissions = {}
+    reservations = 0
     for cell in cells[: len(attempts)]:
         key = cell["attempt_id"]
         item = attempts[key]
@@ -667,13 +677,17 @@ def _history(store, ledger, plan, pin, *, recover):
                 and reservation["settled_micro_usd"] == result["usage_upper_bound_micro_usd"],
                 "writing settlement drift",
             )
-    return attempts
+        reservations += 1
+    return attempts, reservations
 
 
-def _capacity(ledger, plan, remaining):
+def _capacity(ledger, plan, remaining, reservations):
     snapshot = ledger.inspect_readiness(ledger.path, **LEDGER_POLICY)
     if sum(c["maximum_micro_usd"] for c in remaining) > snapshot["remaining_gross_micro_usd"]:
         raise SpendingCapExceeded("remaining writing schedule exceeds gross cap")
+    if remaining and plan["schema"] == EXTENDED_SCHEMA:
+        _require(snapshot["unresolved_gross_micro_usd"] == 0, "unreconciled writing costs")
+    _require(snapshot["reservation_count"] == reservations, "foreign writing reservation")
     credit = Counter(snapshot["credit_commitments_micro_usd"])
     for cell in remaining:
         _require(ledger.get(cell["attempt_id"]) is None, "reservation without writing evidence")
@@ -737,11 +751,13 @@ class FixtureTransport:
         return self.replies[attempt_id].pop(request.sha256)
 
 
-def _report(plan, pin, attempts, ledger, scores=None, scores_sha256=None):
+def _report(plan, pin, history, ledger, scores=None, scores_sha256=None):
+    attempts, reservations = history
     _require(len(attempts) == len(plan["cells"]), "incomplete writing denominator")
     finals = {key: row["final_sha256"] for key, row in attempts.items()}
     successful = {key for key, row in attempts.items() if row["terminal_status"] == "completed"}
     snapshot = ledger.inspect_readiness(ledger.path, **LEDGER_POLICY)
+    _require(snapshot["reservation_count"] == reservations, "foreign writing reservation")
     snapshot.pop("credit_commitments_micro_usd")  # keep per-account identities off stdout
     raw_seal = digest({"manifest_sha256": pin, "finals": finals, "ledger": snapshot})
     if scores is not None or scores_sha256 is not None:
@@ -795,9 +811,9 @@ def run(manifest, pin, builder, root, *, fixture=None, release=None):
         if store.list_attempts():
             SharedSpendingLedger.inspect_readiness(path, **LEDGER_POLICY)
         ledger = SharedSpendingLedger(path, **LEDGER_POLICY)
-        attempts = _history(store, ledger, plan, pin, recover=True)
+        attempts, reservations = _history(store, ledger, plan, pin, recover=True)
         remaining = plan["cells"][len(attempts) :]
-        _capacity(ledger, plan, remaining)
+        _capacity(ledger, plan, remaining, reservations)
         if study and remaining:
             transport.check_native()
         for cell in remaining:
@@ -812,7 +828,7 @@ def run(manifest, pin, builder, root, *, fixture=None, release=None):
 
 
 def verify(manifest, pin, builder, root, *, raw_seal_sha256=None, scores=None, scores_sha256=None):
-    """Verify all 80 raw seals, commitments and optional independently pinned scores."""
+    """Verify every scheduled raw seal, commitment and optional independently pinned score."""
     plan = _validate(manifest, pin, builder, root, offline_copy=True)
     _check_dir(root, "writing capsule")
     _check_dir(root / "evidence", "writing evidence")
@@ -822,8 +838,8 @@ def verify(manifest, pin, builder, root, *, raw_seal_sha256=None, scores=None, s
         SharedSpendingLedger.inspect_readiness(path, **LEDGER_POLICY)
         ledger = SharedSpendingLedger(path, **LEDGER_POLICY)
         store = EvidenceStore(root / "evidence")
-        attempts = _history(store, ledger, plan, pin, recover=False)
-        report = _report(plan, pin, attempts, ledger, scores, scores_sha256)
+        history = _history(store, ledger, plan, pin, recover=False)
+        report = _report(plan, pin, history, ledger, scores, scores_sha256)
         if raw_seal_sha256 is not None:
             _require(report["raw_seal_sha256"] == raw_seal_sha256, "raw evidence seal drift")
         return report

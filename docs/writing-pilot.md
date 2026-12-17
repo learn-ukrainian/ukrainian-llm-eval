@@ -1,6 +1,14 @@
 # Writing pilot
 
-The pilot runs 20 common prompts across four models in fixture or study mode.
+The pilot runs 24 common prompts across four models in fixture or study mode.
+The original 20-prompt schedule remains available. The prompt mix selects
+one of two exact schedules. The totals below exclude count fees.
+
+| Schema | Word | Sentence | Story | Explanation | Attempts | Standard | Conservative |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `writing.v1` | 8 | 8 | 4 | 0 | 80 | $5.72 | $8.12 |
+| `writing.v2` | 8 | 8 | 4 | 4 | 96 | $7.696 | $10.832 |
+
 It handles plain text separately from the exam, grading, research and Gemini
 Interactions paths. A private capsule contains the ledger and one sealed
 EvidenceStore attempt per sample. Keep its manifest, builder, fixture, raw
@@ -33,6 +41,13 @@ failed or interrupted sample. The test `tests/eval/test_writing.py` includes
 a complete synthetic specification, reply tape and scored verification.
 Use the normal CLI from that test for an offline acceptance run.
 
+Use a fresh capsule, manifest and approvals for each schedule. The schema
+separates attempt IDs even for identical prompt IDs and models. Keep the
+original installed package with every sealed run. A changed implementation
+digest prevents both execution and verification, including after an upgrade.
+Verify historical seals with their original runtime. Never rewrite a pin,
+copy attempts between schedules or use a new capsule to retry a started run.
+
 ### Specification fields
 
 - `mode` is `fixture` or `study`. `revision` is the reviewed 40-character
@@ -45,7 +60,8 @@ Use the normal CLI from that test for an offline acceptance run.
   evaluator checks the file and never executes it. `rubric` is the nonempty
   reviewed rubric text.
 - `prompts` contains eight `word`, eight `sentence` and four `story`
-  objects. Each has a distinct `id`, a `kind`, the complete plain `input`,
+  objects, plus four `explanation` objects for the 24-prompt schedule.
+  Each has a distinct `id`, a `kind`, the complete plain `input`,
   its raw UTF-8 `input_sha256` and a nonempty `provenance` string. Trimmed
   NFC duplicates are refused. Original bytes are preserved. Each input must
   be under 8,000 UTF-8 bytes for the conservative native subscription check.
@@ -63,7 +79,10 @@ Use the normal CLI from that test for an offline acceptance run.
 | `gemini-4-neon` | Google Developer API A | countTokens with generateContentRequest and generateContent |
 | `claude-opus-5-5` | Claude b | Native subscription, no paid counter |
 
-Paid billing records contain `kind` (`metered` or `existing_credit`),
+The 24-prompt schedule requires `existing_credit` on all three paid routes.
+Sol and Astra draw on one shared credit balance. Neon uses a separate balance.
+The original schedule also accepts `metered` funding.
+Paid billing records contain `kind`,
 `credit_available_micro_usd` (null for metered), `tier` (`standard`),
 `pricing_evidence_sha256`, `counter_evidence_sha256`, `counter_semantics`
 (`provider-native-full-request-v1`), and a nonnegative integer
@@ -71,13 +90,13 @@ Paid billing records contain `kind` (`metered` or `existing_credit`),
 `standard` and `upper` each contain positive integer `input` and `output`
 rates in micro-USD per million tokens. Use the complete applicable tariff
 including reasoning, with no assumed cache discounts. The frozen pilot
-arithmetic must reproduce $5.72 standard and $8.12 conservative at full
-limits before counting fees. The fixture numbers exercise arithmetic only.
+arithmetic must reproduce the selected row at full limits before counting
+fees. The fixture numbers exercise arithmetic only.
 Native billing requires `kind` of `verified_subscription`, `active` true,
 `extra_usage_enabled` false and `paid_fallback_enabled` false.
 
 Requested effort is high. Effective effort stays unknown. The manifest binds
-all 80 attempt IDs and body hashes, route and material digests, exact code
+all scheduled attempt IDs and body hashes, route and material digests, exact code
 identity, limits and a hash of the execution directory. Changing the directory
 cannot reset a run. A complete copy may be verified elsewhere with the same
 software, builder and pinned evidence. JSON digests use the evaluator's
@@ -110,7 +129,7 @@ counter fee and generation maximum together in `spending.sqlite3`, including
 credit-funded work under the same $25 gross cap. Generation requires a
 durable exact count of at most 8,000 complete paid input tokens. Combined
 visible and reasoning output is limited to 2,000 tokens for words and
-sentences and 6,000 for stories. Responses output already includes reasoning.
+sentences and 6,000 for stories and explanations. Responses output already includes reasoning.
 Google candidate and thought counts are added. Model or usage mismatch
 fails the attempt and keeps its raw reply.
 
@@ -120,6 +139,12 @@ A valid usage receipt can reduce that hold to a conservative upper bound
 including the count fee maximum. Authoritative charges, usage bounds and
 unresolved reservations are reported separately. Zero recorded authoritative
 charges does not prove a provider charged zero.
+
+Execution and verification reject ledger entries without corresponding
+attempt evidence. A 24-prompt restart with any unresolved charge stops
+before sending another request. Retain the capsule for reconciliation.
+An interrupted native turn has no paid reservation and can be sealed as
+interrupted while execution continues with the next cell.
 
 ## Study release and first authentic preflight
 
@@ -228,18 +253,22 @@ the first count and again for each turn. The pinned writer sibling uses
 the same isolated command snapshot and restricted stream as the probe.
 Only the writer receives sample text. HTTP uses one direct HTTPS POST per
 frozen body with no redirect or retry. A failed study attempt stops the
-invocation. A fresh authorized restart can continue with the unstarted suffix.
+invocation. A fresh authorized restart can continue with the unstarted suffix
+only when the ledger and credit checks pass.
 Keep the admission store with the capsule for offline verification. Each
 sample seal links its release and admission. No secrets or network access
 are needed for `verify-writing`.
 
 ## Offline scoring custody
 
-Verification checks the exact set of 80 seals, replays counts and responses,
+Verification checks the exact set of 80 or 96 seals, replays counts and responses,
 and checks ledger bindings and settlements. Keep the resulting
 `raw_seal_sha256` outside the capsule to detect wholesale replacement.
 Successful samples remain `pending_independent_blind_scoring`. Failures
-remain in the denominator. The evaluator never assigns a quality label.
+remain in the denominator, even when only successful answers have scores.
+An incomplete set of seals fails verification. A failed or interrupted
+attempt keeps the CLI exit status at 2. Neither result supports a complete
+ranking. The evaluator never assigns a quality label.
 
 To verify a separately reviewed score file, add `--scores scores.json` and
 `--scores-sha256 "$SCORE_SHA"` to verification. The file contains
