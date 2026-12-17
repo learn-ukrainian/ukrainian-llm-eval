@@ -35,6 +35,8 @@ from pathlib import Path
 stdin = sys.stdin.buffer.read()
 Path(CAPTURE).write_bytes(stdin)
 argv = sys.argv[1:]
+# A pair refuses to reuse one native session.
+SESSION = 'fixture-' + str(os.getpid())
 # Capture the actual child Sources configuration while its workspace exists.
 if ADAPTER == 'claude':
     sources = json.loads(Path(argv[argv.index('--mcp-config')+1]).read_text())['mcpServers']
@@ -60,20 +62,20 @@ if schema is not None:
 raw = json.dumps(WIRE, ensure_ascii=False)
 if ADAPTER == 'claude':
     prompt = stdin.decode()
-    emit({'type':'system','subtype':'init','model':MODEL,'session_id':'fixture',
+    emit({'type':'system','subtype':'init','model':MODEL,'session_id':SESSION,
           'tools':['StructuredOutput'] + (['mcp__sources__'+name for name in TOOLS] if 'TRUSTED REFERENCE CATALOG' in prompt else [])})
-    emit({'type':'assistant','session_id':'fixture','message':{'model':MODEL,'content':[
+    emit({'type':'assistant','session_id':SESSION,'message':{'model':MODEL,'content':[
           {'type':'tool_use','name':'StructuredOutput','input':WIRE}]}})
-    emit({'type':'result','session_id':'fixture','structured_output':WIRE,'is_error':False})
+    emit({'type':'result','session_id':SESSION,'structured_output':WIRE,'is_error':False})
 elif ADAPTER == 'agy':
     hooks=json.loads((Path(os.environ['HOME'])/'.gemini/config/hooks.json').read_text())
     command=hooks['evaluator-gate']['PreToolUse'][0]['hooks'][0]['command']
     gate=Path(shlex.split(command)[-1])
-    gate.with_suffix('.jsonl').write_text(json.dumps({'call':{'name':'finish','args':WIRE},'decision':'allow','count_before':0})+'\\n')
+    gate.with_suffix('.jsonl').write_text(json.dumps({'call':{'name':'finish','args':WIRE},'decision':'allow','count_before':0},ensure_ascii=False)+'\\n')
     emit({'event':'init','init':{'model':MODEL,'agent':'ukrainian-eval-reference-only','json_schema':schema}})
     for i,kind in enumerate(('user_input','finish')):
-        emit({'event':'step_update','step_update':{'conversation_id':'fixture','step_index':i,'state':'DONE','step_type':kind}})
-    emit({'event':'result','result':{'conversation_id':'fixture','num_turns':1,'status':'SUCCESS',
+        emit({'event':'step_update','step_update':{'conversation_id':SESSION,'step_index':i,'state':'DONE','step_type':kind}})
+    emit({'event':'result','result':{'conversation_id':SESSION,'num_turns':1,'status':'SUCCESS',
           'structured_output':WIRE,'json_schema':schema,'usage':{'input_tokens':1,'output_tokens':1,'total_tokens':2}}})
 elif ADAPTER == 'codex':
     Path(argv[argv.index('--output-last-message')+1]).write_text(raw)
@@ -82,15 +84,15 @@ elif ADAPTER == 'codex':
             config=json.loads(Path(json.loads(arg.split('=',1)[1])[-1]).read_text())
             canonical=json.dumps(config['schemas'],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
             Path(config['journal']).write_text(json.dumps({'event':'ready','tools_sha256':hashlib.sha256(canonical).hexdigest(),
-                'server_sha256':config['server_sha256']})+'\\n')
-    emit({'type':'thread.started','thread_id':'fixture'})
+                'server_sha256':config['server_sha256'],'note':'a\u0085b\u2028c\u2029d'},ensure_ascii=False)+'\\n')
+    emit({'type':'thread.started','thread_id':SESSION})
     emit({'type':'turn.started'})
     emit({'type':'item.completed','item':{'type':'agent_message','text':raw}})
     emit({'type':'turn.completed','usage':{'input_tokens':1,'output_tokens':1}})
 else:
-    emit({'type':'system','subtype':'init','apiKeySource':'login','session_id':'fixture','model':MODEL})
-    emit({'type':'assistant','session_id':'fixture','message':{'role':'assistant','content':[{'type':'text','text':raw}]}})
-    emit({'type':'result','subtype':'success','is_error':False,'session_id':'fixture','result':raw})
+    emit({'type':'system','subtype':'init','apiKeySource':'login','session_id':SESSION,'model':MODEL})
+    emit({'type':'assistant','session_id':SESSION,'message':{'role':'assistant','content':[{'type':'text','text':raw}]}})
+    emit({'type':'result','subtype':'success','is_error':False,'session_id':SESSION,'result':raw})
 '''
     # Test constants are injected, not a prompt builder's return value.
     value = wire_responses(answers) if wire is None else wire
@@ -221,6 +223,20 @@ def test_failed_attempt_keeps_raw_explanation_and_never_salvages_answer(adapter,
             "claude": lambda: native[-1]["structured_output"],
             "agy": lambda: json.loads(events["agy_hook_receipts_raw"]["text"])["call"]["args"]}[adapter]()
     assert kept == wire
+
+
+@pytest.mark.parametrize("adapter,model", ROUTES)
+@pytest.mark.parametrize("task", TASKS)
+def test_every_native_reader_keeps_literal_unicode_separators(adapter, model, task, tmp_path, monkeypatch):
+    """Catches a stdout, hook or controller-journal reader that splits a JSON value (#72)."""
+    explanation = "  до\u0085після\u2028далі\u2029кінець  "
+    answers = task_fixture(task)[2]
+    _packet, _answers, result, events, _capture, _schema = run_route(
+        adapter, model, tmp_path / "run", monkeypatch, task, "sources", False, wire=wire_responses(answers, explanation))
+    assert result["status"] == "ok", result
+    assert result["responses"] == answers
+    raw = events["cli_result"]["stdout"]
+    assert explanation in raw
 
 
 def test_omitted_checklist_is_the_study_prompt_and_changes_the_comparison(tmp_path):

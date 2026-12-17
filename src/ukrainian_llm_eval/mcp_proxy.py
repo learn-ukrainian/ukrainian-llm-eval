@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.request
 
@@ -18,6 +19,7 @@ REFERENCE_TOOLS = frozenset({
     "search_idioms", "search_synonyms", "check_modern_form", "search_literary",
 })
 MAX_BYTES = 2_000_000
+_LINE_END = re.compile(r"\r\n|\n|\r")
 
 
 class _RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -25,16 +27,41 @@ class _RejectRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def physical_lines(text: str) -> list[str]:
+    """Split JSONL or SSE text on LF, CRLF or CR only.
+
+    ``str.splitlines`` also splits on U+0085, U+2028 and U+2029, which RFC 8259
+    section 7 allows unescaped inside a JSON string.
+    """
+    lines = _LINE_END.split(text)
+    if not lines[-1]:
+        lines.pop()
+    return lines
+
+
+def sse_payloads(text: str) -> list[str]:
+    """Return the joined nonempty data of each blank-line-delimited SSE event."""
+    payloads: list[str] = []
+    data: list[str] = []
+    for line in [*physical_lines(text), ""]:
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip(" \t"))
+        elif not line:
+            payload = "\n".join(data)
+            if payload:
+                payloads.append(payload)
+            data = []
+    return payloads
+
+
 def decode_response(raw: bytes) -> dict:
     text = raw.decode("utf-8")
     if text.lstrip().startswith("{"):
         return json.loads(text)
-    for event in text.replace("\r\n", "\n").split("\n\n"):
-        payload = "\n".join(line[5:].lstrip() for line in event.splitlines() if line.startswith("data:"))
-        if payload:
-            result = json.loads(payload)
-            if isinstance(result, dict) and ("result" in result or "error" in result):
-                return result
+    for payload in sse_payloads(text):
+        result = json.loads(payload)
+        if isinstance(result, dict) and ("result" in result or "error" in result):
+            return result
     raise ValueError("missing MCP result")
 
 

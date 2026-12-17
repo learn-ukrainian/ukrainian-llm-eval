@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .gec import GEC_PACKET_SCHEMA
-from .mcp_proxy import REFERENCE_TOOLS
+from .mcp_proxy import REFERENCE_TOOLS, physical_lines
 
 
 class AdapterError(ValueError):
@@ -109,6 +109,37 @@ def normalized_reason(exc: BaseException) -> str:
     return "adapter_error"
 
 
+# Explicit ``max_output_tokens`` selection that leaves the native CLI's own limit in place.
+NATIVE_OUTPUT_DEFAULT = "native-default"
+
+
+def validate_output_limit(value: Any, *, native: bool) -> None:
+    """Accept a positive integer, or the explicit native default on a native study adapter."""
+    if native and value == NATIVE_OUTPUT_DEFAULT:
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise AdapterError("configuration max_output_tokens must be positive")
+
+
+def output_limit_metadata(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the configured value, what was sent to the CLI, and the unobserved effective limit apart."""
+    if config["adapter"] not in ANSWER_FIRST_ADAPTERS:
+        return {}
+    configured = config["max_output_tokens"]
+    if configured == NATIVE_OUTPUT_DEFAULT:
+        requested, mechanism = None, "runtime-default"
+    elif config["adapter"] == "claude":
+        requested, mechanism = configured, "environment-requested"
+    else:
+        requested, mechanism = None, "numeric-metadata-not-forwarded"
+    return {
+        "max_output_tokens_configured": configured,
+        "max_output_tokens_requested": requested,
+        "max_output_tokens_mechanism": mechanism,
+        "max_output_tokens_effective": "unknown",
+    }
+
+
 def is_answer_first(config: Mapping[str, Any]) -> bool:
     return config["adapter"] in ANSWER_FIRST_ADAPTERS
 
@@ -180,7 +211,8 @@ def validate_config(config: Mapping[str, Any]) -> dict[str, Any]:
     effort = config.get("effort")
     if effort is not None and (not isinstance(effort, str) or not effort.strip()):
         raise AdapterError("configuration effort must be string or null")
-    for field in ("timeout_seconds", "max_output_tokens", "max_tool_calls", "repeats"):
+    validate_output_limit(config.get("max_output_tokens"), native=adapter == "claude")
+    for field in ("timeout_seconds", "max_tool_calls", "repeats"):
         value = config.get(field)
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise AdapterError(f"configuration {field} must be positive")
@@ -318,7 +350,7 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
     }
     if checked["adapter"] == "claude":
         _binary, version = _claude_capabilities(checked, needs_sources=condition == "sources")
-        capability.update(capability="native-claude-restricted", cli_version=version)
+        capability.update(capability="native-claude-restricted", cli_version=version, **output_limit_metadata(checked))
     else:
         endpoint = os.environ.get(str(checked["endpoint_env"]), "")
         if not endpoint:
@@ -549,7 +581,7 @@ def _flat_response_schema(packet: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _child_env(max_output_tokens: int) -> dict[str, str]:
+def _child_env(max_output_tokens: int | str) -> dict[str, str]:
     allowed = {"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "SHELL", "TERM", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR"}
     env = {key: value for key, value in os.environ.items() if key in allowed}
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
@@ -560,14 +592,16 @@ def _child_env(max_output_tokens: int) -> dict[str, str]:
     # Claude's native limit is an environment control.  The version probe
     # cannot attest that a particular CLI build honored it, so receipts retain
     # that distinction as configured rather than observed.
-    env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_output_tokens)
+    # The native default sends no override; an ambient one is never inherited.
+    if max_output_tokens != NATIVE_OUTPUT_DEFAULT:
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_output_tokens)
     return env
 
 
 def _parse_sse_or_json(raw: bytes) -> dict[str, Any]:
     text = raw.decode("utf-8", errors="strict")
     candidates = [text]
-    candidates.extend(line[5:].strip() for line in text.splitlines() if line.startswith("data:"))
+    candidates.extend(line[5:].strip(" \t") for line in physical_lines(text) if line.startswith("data:"))
     for candidate in reversed(candidates):
         try:
             value = _strict_json_loads(candidate)
@@ -790,7 +824,7 @@ def extract_enveloped_responses(
 
 def _claude_context_model_mapping(stdout: str) -> dict[str, str]:
     """Resolve a context selector only when native terminal metadata attests it."""
-    events = [_strict_json_loads(line) for line in stdout.splitlines()]
+    events = [_strict_json_loads(line) for line in physical_lines(stdout)]
     initial = {event.get("model") for event in events if isinstance(event, Mapping)
                and event.get("type") == "system" and event.get("subtype") == "init"
                and isinstance(event.get("model"), str)}
@@ -823,7 +857,7 @@ def _parse_stream_json(
     observed_tools: list[str] = []
     init_seen = False
     usage: dict[str, int | float | None] = {"input_tokens": None, "output_tokens": None, "total_tokens": None, "cost_usd": None}
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         try:
             event = _strict_json_loads(line)
         except AdapterError as exc:
@@ -919,7 +953,7 @@ def _claude_session_identity(stdout: str) -> str:
     """Use native session evidence so a repeated session cannot look fresh."""
     sessions: set[str] = set()
     terminal_session = None
-    for line in stdout.splitlines():
+    for line in physical_lines(stdout):
         event = _strict_json_loads(line)
         if not isinstance(event, Mapping):
             raise AdapterError("CLI session evidence is malformed")
@@ -1043,7 +1077,7 @@ def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: 
     session_id = _claude_session_identity(completed.stdout)
     return {
         "responses": responses,
-        "identity": {"model_context_mapping": model_mapping, "adapter": "claude", "harness": "claude-cli", "model": checked["model"], "provider": checked.get("provider") or "claude-cli", "session_id": session_id, "requested_model": checked["model"], "effective_model": effective_model, "requested_effort": checked["effort"], "effective_effort": "unknown", "cli_version": cli_version, "tool_schema_sha256": digest(checked["tools"] if condition == "sources" else []), "corpus_id_sha256": digest(checked["corpus_id"]) if checked["corpus_id"] is not None else None, "max_output_tokens_configured": checked["max_output_tokens"], "max_output_tokens_effective": "unknown"},
+        "identity": {"model_context_mapping": model_mapping, "adapter": "claude", "harness": "claude-cli", "model": checked["model"], "provider": checked.get("provider") or "claude-cli", "session_id": session_id, "requested_model": checked["model"], "effective_model": effective_model, "requested_effort": checked["effort"], "effective_effort": "unknown", "cli_version": cli_version, "tool_schema_sha256": digest(checked["tools"] if condition == "sources" else []), "corpus_id_sha256": digest(checked["corpus_id"]) if checked["corpus_id"] is not None else None, **output_limit_metadata(checked)},
         "metrics": {"elapsed_seconds": elapsed, "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"], "total_tokens": usage["total_tokens"], "cost_usd": usage["cost_usd"], "tool_calls": tool_calls},
     }
 

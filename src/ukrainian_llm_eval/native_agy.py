@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from . import adapters
-from .mcp_proxy import Bridge
+from .mcp_proxy import Bridge, physical_lines
 
 PROVIDER = "managed:antigravity-subscription"
 AUTH_FILE = "antigravity-oauth-token"
@@ -139,7 +139,7 @@ def preflight(config: Mapping[str, Any], condition: str, sources_url: str | None
             "tools_sha256": adapters.digest(checked["tools"]), "tool_schema_sha256": adapters.digest(tools),
             "mcp_server_identity_sha256": identity,
             "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,
-            "capability": "native-agy-reference-gated", "max_output_tokens_effective": "unknown"}
+            "capability": "native-agy-reference-gated", **adapters.output_limit_metadata(checked)}
 
 
 def input_frame(prompt: str) -> str:
@@ -227,7 +227,7 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
                  hook_receipts: list[dict[str, Any]], calls: list[dict[str, Any]]) -> dict[str, Any]:
     if not hook_receipts or any(receipt.get("decision") != "allow" for receipt in hook_receipts):
         raise adapters.AdapterError("tool_policy_error")
-    events = [adapters._strict_json_loads(line) for line in stdout.splitlines() if line.strip()]
+    events = [adapters._strict_json_loads(line) for line in physical_lines(stdout) if line.strip(" \t")]
     if not events or any(not isinstance(event, dict) for event in events):
         raise adapters.AdapterError("AGY native response missing")
     if events[0].get("event") != "init" or events[-1].get("event") != "result":
@@ -353,7 +353,7 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
             journal_text = journal.read_text() if journal.exists() else ""
             if evidence is not None:
                 evidence("agy_hook_receipts_raw", {"text": journal_text})
-            receipts = [adapters._strict_json_loads(line) for line in journal_text.splitlines()]
+            receipts = [adapters._strict_json_loads(line) for line in physical_lines(journal_text)]
             if evidence is not None:
                 evidence("agy_hook_receipts", receipts)
             if result.returncode or reference.error is not None or len(result.stdout.encode()) > MAX_BYTES:
@@ -368,8 +368,7 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
                     "effective_model": checked["model"], "requested_effort": checked["effort"],
                     "effective_effort": "unknown", "binary_sha256": binary_hash,
                     "native_controls_sha256": control_hash(checked, condition),
-                    "max_output_tokens_configured": checked["max_output_tokens"],
-                    "max_output_tokens_effective": "unknown", "g1_credit_fallback": False,
+                    **adapters.output_limit_metadata(checked), "g1_credit_fallback": False,
                     "auxiliary_title_generation": "native-harness-metadata; not candidate output",
                     "tool_schema_sha256": adapters.digest(checked["tools"] if condition == "sources" else []),
                     "corpus_id_sha256": adapters.digest(checked["corpus_id"]) if checked["corpus_id"] else None,

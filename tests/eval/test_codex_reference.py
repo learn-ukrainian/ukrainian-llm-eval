@@ -4,6 +4,7 @@ import copy
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -292,3 +293,23 @@ def test_explicit_final_output_preserves_commentary_and_strict_answer_validation
     for mismatched in ("", '{"responses":{"opaque-1":{"answer":"B","explanation":"Fixture evidence."}}}', "Checking the reference."):
         with pytest.raises(native_codex.CodexAdapterError, match="final output disagrees"):
             adapter.parse_events(raw, _packet(), [], [], final_message=mismatched)
+
+
+def test_control_journal_reader_keeps_literal_unicode_separators(tmp_path, monkeypatch):
+    """Catches the loopback control splitting one controller journal record (#72)."""
+    from ukrainian_llm_eval import codex_reference_controls as controls
+
+    entry = {"event": "ready", "note": "до\u0085після\u2028далі\u2029кінець"}
+
+    def fake_process(argv, **_kwargs):
+        (tmp_path / "case/journal.jsonl").write_text(json.dumps(entry, ensure_ascii=False) + "\n", encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(controls.native_codex, "_run_process", fake_process)
+    monkeypatch.setattr(controls.codex_reference, "bridge_command", lambda: tmp_path / "bridge")
+    config = {"model": "gpt-6-luna", "effort": "high", "tools": ["verify_word"], "max_tool_calls": 1, "timeout_seconds": 5}
+    schemas = [{"name": "verify_word", "inputSchema": {"type": "object"}}]
+    controls.capture_case(tmp_path / "case", config, SimpleNamespace(binary_path="fixture"), {}, schemas,
+                          "reference-call")
+    report = json.loads((tmp_path / "case/capture.json").read_text())
+    assert report["controller_journal"] == [entry]

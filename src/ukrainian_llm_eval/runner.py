@@ -167,6 +167,7 @@ def _failure(packet: Mapping[str, Any], config: Mapping[str, Any], condition: st
             "session_id": None,
             "output_mode": _output_mode(config),
             "preflight_checklist": preflight_checklist,
+            **adapters.output_limit_metadata(config),
         },
         "comparison": _comparison(packet, config, preflight_checklist=preflight_checklist),
         "metrics": _empty_metrics(),

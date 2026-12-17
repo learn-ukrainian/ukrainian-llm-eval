@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import adapters, codex_catalog, codex_controls, codex_reference, native_codex
 from .codex_reference_bridge import snapshot
+from .mcp_proxy import physical_lines
 
 SERVER_INFO = {"name": "synthetic-reference", "version": "1"}
 _RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]
@@ -187,7 +188,7 @@ def capture_case(root: Path, config: dict, probe, catalog, schemas: list[dict], 
                 final_message = final_path.read_text()
                 codex_controls._write_new(root / "final-message.txt", final_message.encode())
             if journal_path.exists():
-                journal = [adapters._strict_json_loads(line) for line in journal_path.read_text().splitlines()]
+                journal = [adapters._strict_json_loads(line) for line in physical_lines(journal_path.read_text())]
     finally:
         server.shutdown()
         server.server_close()

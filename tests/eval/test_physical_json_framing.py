@@ -115,9 +115,9 @@ def case_stdout(case: str, answers: dict[str, Any]) -> bytes:
 def run_case(tmp_path: Path, packet: dict[str, Any], stdout: bytes) -> tuple[dict[str, Any], list[tuple[str, Any]]]:
     payload, binary = tmp_path / "stdout.bin", tmp_path / "claude"
     payload.write_bytes(stdout)
-    flags = " ".join(("--restricted --tools --setting-sources --disable-slash-commands --strict-mcp-config --mcp-config "
-                      "--permission-mode --no-session-persistence --output-format --verbose --model --effort "
-                      "--json-schema --settings --allowedTools").split())
+    flags = ("--restricted --tools --setting-sources --disable-slash-commands --strict-mcp-config --mcp-config "
+             "--permission-mode --no-session-persistence --output-format --verbose --model --effort "
+             "--json-schema --settings --allowedTools")
     binary.write_text(f"""#!{sys.executable}
 import pathlib, sys
 if "--help" in sys.argv:

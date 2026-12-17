@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any
 
+from .adapters import NATIVE_OUTPUT_DEFAULT
 from .core import (
     ExamError,
     _duplicate_rejecting_pairs,
@@ -470,7 +471,11 @@ def _normalise_suite(value: Any) -> dict[str, Any]:
                                  "suite.limits")
     normalized_limits = {
         "timeout_seconds": _require_count(limits["timeout_seconds"], "suite.limits.timeout_seconds"),
-        "max_output_tokens": _require_count(limits["max_output_tokens"], "suite.limits.max_output_tokens"),
+        # The explicit native policy is frozen as itself; a missing selection is still refused.
+        "max_output_tokens": (
+            NATIVE_OUTPUT_DEFAULT if limits["max_output_tokens"] == NATIVE_OUTPUT_DEFAULT else
+            _require_count(limits["max_output_tokens"], "suite.limits.max_output_tokens")
+        ),
         "max_tool_calls": _require_nonnegative_integer(limits["max_tool_calls"], "suite.limits.max_tool_calls"),
     }
     segment_plan = _normalise_segment_plan(suite["segment_plan"], suite_id)
@@ -575,6 +580,11 @@ def _validate_route_capacity(route: dict[str, Any], suite: dict[str, Any]) -> No
     limits = suite["limits"]
     if billing["max_tool_rounds"] < limits["max_tool_calls"]:
         raise ExamError("route billing max_tool_rounds is below the suite segment tool limit")
+    if limits["max_output_tokens"] == NATIVE_OUTPUT_DEFAULT:
+        # No output bound is known, so cost arithmetic and request budgets cannot apply.
+        if billing["kind"] != "verified_subscription" or route["request_budget_mechanism_sha256"] is not None:
+            raise ExamError("native output default requires a verified subscription route without a request budget")
+        return
     required_outputs = limits["max_output_tokens"]
     if "sources" in route["conditions"]:
         required_outputs *= limits["max_tool_calls"] + 1
@@ -597,7 +607,7 @@ def _reservation_micro_usd(route: dict[str, Any]) -> int:
     )
 
 
-def _config_binding_sha256(base_config_sha256: str, limits: dict[str, int], repeats: int) -> str:
+def _config_binding_sha256(base_config_sha256: str, limits: dict[str, int | str], repeats: int) -> str:
     """Bind the scheduler's explicit derived segment config without inventing a config body."""
 
     return digest({"base_config_sha256": base_config_sha256, "limits": limits, "repeats": repeats})
