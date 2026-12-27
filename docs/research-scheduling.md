@@ -76,6 +76,13 @@ namespace with the same cap.
   `tool_policy_sha256`.
 * Optional: `repeats`, `new_spend_cap_micro_usd`, `spending_policy`.
 
+If any suite selects `"native-default"`, include the base configuration object
+as `config` on each route in the private specification. Use the same object
+as the runtime input for that route. Planning checks its canonical digest
+against `config_sha256` and validates native output support before writing
+either file. The manifest retains only the configuration digest. Omit
+`config` for integer-only plans, whose format is unchanged.
+
 The specification is the constructor input. A completed `experiment.json` is
 not a specification: it contains derived fields such as
 `experiment_manifest_sha256`, `evidence_status`, and `execution_admission`,
@@ -254,6 +261,12 @@ Resolved endpoint fingerprints and base configurations must match before
 execution. Grading keys are not accepted by the executor. The candidate
 receives only its segment, shared instructions, response schema and
 condition-authorized reference tools.
+
+For native answer-first routes, the admission request measures the exact prompt
+that will be submitted, including the reference tool catalog. The catalog is
+listed once per Sources cell, and closed-book cells never contact Sources. If
+the catalog used by a run differs from the measured one, the experiment stops
+with `reference_catalog_drift`.
 
 A POSIX lock prevents concurrent executors in the same experiment directory.
 For v2 paid execution, a separate SQLite transaction serializes commitments

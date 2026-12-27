@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any
 
+from .adapters import ANSWER_FIRST_ADAPTERS, NATIVE_OUTPUT_DEFAULT
 from .core import (
     ExamError,
     _duplicate_rejecting_pairs,
@@ -470,7 +471,11 @@ def _normalise_suite(value: Any) -> dict[str, Any]:
                                  "suite.limits")
     normalized_limits = {
         "timeout_seconds": _require_count(limits["timeout_seconds"], "suite.limits.timeout_seconds"),
-        "max_output_tokens": _require_count(limits["max_output_tokens"], "suite.limits.max_output_tokens"),
+        # The explicit native policy is frozen as itself; a missing selection is still refused.
+        "max_output_tokens": (
+            NATIVE_OUTPUT_DEFAULT if limits["max_output_tokens"] == NATIVE_OUTPUT_DEFAULT else
+            _require_count(limits["max_output_tokens"], "suite.limits.max_output_tokens")
+        ),
         "max_tool_calls": _require_nonnegative_integer(limits["max_tool_calls"], "suite.limits.max_tool_calls"),
     }
     segment_plan = _normalise_segment_plan(suite["segment_plan"], suite_id)
@@ -575,6 +580,11 @@ def _validate_route_capacity(route: dict[str, Any], suite: dict[str, Any]) -> No
     limits = suite["limits"]
     if billing["max_tool_rounds"] < limits["max_tool_calls"]:
         raise ExamError("route billing max_tool_rounds is below the suite segment tool limit")
+    if limits["max_output_tokens"] == NATIVE_OUTPUT_DEFAULT:
+        # No output bound is known, so cost arithmetic and request budgets cannot apply.
+        if billing["kind"] != "verified_subscription" or route["request_budget_mechanism_sha256"] is not None:
+            raise ExamError("native output default requires a verified subscription route without a request budget")
+        return
     required_outputs = limits["max_output_tokens"]
     if "sources" in route["conditions"]:
         required_outputs *= limits["max_tool_calls"] + 1
@@ -597,7 +607,7 @@ def _reservation_micro_usd(route: dict[str, Any]) -> int:
     )
 
 
-def _config_binding_sha256(base_config_sha256: str, limits: dict[str, int], repeats: int) -> str:
+def _config_binding_sha256(base_config_sha256: str, limits: dict[str, int | str], repeats: int) -> str:
     """Bind the scheduler's explicit derived segment config without inventing a config body."""
 
     return digest({"base_config_sha256": base_config_sha256, "limits": limits, "repeats": repeats})
@@ -698,6 +708,36 @@ def build_experiment_manifest(
     and validate the receipt before any provider request is allowed.
     """
 
+    # Only the planning input can supply a base configuration. Keep it out
+    # of frozen manifests, which are also used by offline scoring.
+    limits = (_require_dict(_require_dict(suite, "suite").get("limits"), "suite.limits")
+              for suite in _require_list(suites, "suites"))
+    native = any(limit.get("max_output_tokens") == NATIVE_OUTPUT_DEFAULT for limit in limits)
+    if native:
+        from .runner import validate_config
+
+        bindings = []
+        for route in _require_list(routes, "routes"):
+            binding = _require_dict(route, "route").copy()
+            config = _require_dict(binding.pop("config", None), "native output default route.config")
+            if digest(config) != binding.get("config_sha256"):
+                raise ExamError("native output default route.config does not match config_sha256")
+            adapter = config.get("adapter")
+            if not isinstance(adapter, str) or adapter not in ANSWER_FIRST_ADAPTERS:
+                raise ExamError("native output default requires a supported native adapter")
+            validate_config(config)
+            bindings.append(binding)
+        routes = bindings
+    return _build_experiment_manifest(protocol_sha256, suites, routes, scorer_sha256=scorer_sha256,
+                                      tool_policy_sha256=tool_policy_sha256, repeats=repeats,
+                                      new_spend_cap_micro_usd=new_spend_cap_micro_usd, spending_policy=spending_policy)
+
+
+def _build_experiment_manifest(
+    protocol_sha256: str, suites: list[dict[str, Any]], routes: list[dict[str, Any]], *,
+    scorer_sha256: str, tool_policy_sha256: str, repeats: int, new_spend_cap_micro_usd: int,
+    spending_policy: dict[str, Any] | None,
+) -> dict[str, Any]:
     protocol, checked_suites, checked_routes, scorer, tool_policy, count, cap = _normalise_experiment_inputs(
         protocol_sha256, suites, routes, scorer_sha256, tool_policy_sha256, repeats, new_spend_cap_micro_usd
     )
@@ -740,7 +780,7 @@ def validate_experiment_manifest(manifest: Any) -> dict[str, Any]:
         raise ExamError("experiment manifest must not claim evidence verification")
     if checked["execution_admission"] != "requires_authoritative_runtime_preflight":
         raise ExamError("experiment manifest must require authoritative runtime preflight")
-    rebuilt = build_experiment_manifest(
+    rebuilt = _build_experiment_manifest(
         checked["protocol_sha256"], checked["suites"], checked["routes"],
         scorer_sha256=checked["scorer_sha256"], tool_policy_sha256=checked["tool_policy_sha256"],
         repeats=checked["repeats"], new_spend_cap_micro_usd=checked["new_spend_cap_micro_usd"],

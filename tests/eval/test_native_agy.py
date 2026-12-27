@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from answer_first_fixtures import wire_responses
 
 from ukrainian_llm_eval import adapters, agy_hook
 from ukrainian_llm_eval import native_agy as native
@@ -36,7 +37,7 @@ def reference_args():
 
 def hook_receipts(sources=False):
     refs = [{"decision": "allow", "count_before": 0, "call": {"name": "call_mcp_tool", "args": reference_args()}}] if sources else []
-    return [*refs, {"decision": "allow", "count_before": int(sources), "call": {"name": "finish", "args": {"responses": {"q1": "A"}, "toolSummary": "Fixture", "toolAction": "Return answer"}}}]
+    return [*refs, {"decision": "allow", "count_before": int(sources), "call": {"name": "finish", "args": {**wire_responses({"q1": "A"}), "toolSummary": "Fixture", "toolAction": "Return answer"}}}]
 
 
 def call_receipts(sources=False):
@@ -44,7 +45,7 @@ def call_receipts(sources=False):
 
 
 def events(sources=False):
-    schema = adapters.response_schema(packet())
+    schema = adapters.response_schema(packet(), answer_first=True)
     steps = [{"conversation_id": "session", "step_index": 0, "state": "DONE", "step_type": "user_input"}]
     if sources:
         steps.append({"conversation_id": "session", "step_index": 1, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": {"name": "call_mcp_tool", "parameters": reference_args(), "output": "REFERENCE"}})
@@ -52,7 +53,7 @@ def events(sources=False):
     return [{"event": "init", "init": {"model": config()["model"], "agent": native.PROFILE_NAME, "json_schema": schema}},
             *[{"event": "step_update", "step_update": step} for step in steps],
             {"event": "result", "result": {"conversation_id": "session", "num_turns": 1, "status": "SUCCESS",
-                                            "structured_output": {"responses": {"q1": "A"}}, "json_schema": schema,
+                                            "structured_output": wire_responses({"q1": "A"}), "json_schema": schema,
                                             "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}}]
 
 
@@ -145,12 +146,30 @@ def test_parallel_hooks_cannot_exceed_total_call_cap(tmp_path):
     gate = tmp_path / "gate.json"
     gate.write_text(json.dumps({"tools": ["verify_word"], "max_tool_calls": 1, "deadline": time.monotonic() + 10}))
     def invoke(_index):
-        result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=json.dumps({"toolCall": {"name": "call_mcp_tool", "args": reference_args()}}), text=True, capture_output=True, check=True)
+        result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=json.dumps({"toolCall": {"name": "call_mcp_tool", "args": reference_args()}}), text=True, capture_output=True, check=True, timeout=10)
         return json.loads(result.stdout)["decision"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(invoke, range(4)))
     assert results.count("allow") == 1 and results.count("deny") == 3
     assert gate.with_suffix(".state").read_text() == "1"
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"toolCall":{"name":"finish","name":"finish"}}',
+    b'{"toolCall":{"name":"finish","args":{"responses":{"q1":"A","q1":"B"}}}}',
+    b'{"toolCall":{"name":"finish","args":{"value":NaN}}}',
+    b'{"toolCall":{"name":"finish","args":{"value":1e999}}}',
+    br'{"toolCall":{"name":"finish","args":{"value":"\ud800"}}}',
+    pytest.param(b'{"toolCall":{"name":"finish","args":{}}}' + b' ' * 2_000_000, id="over-limit"),
+])
+def test_ambiguous_or_unrecordable_hook_payload_never_reaches_journal(tmp_path, raw):
+    gate = tmp_path / "gate.json"
+    gate.write_text(json.dumps({"tools": [], "max_tool_calls": 1, "deadline": time.monotonic() + 10}))
+    result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=raw,
+                            capture_output=True, check=True, timeout=10)
+    assert json.loads(result.stdout)["decision"] == "deny"
+    assert not gate.with_suffix(".state").exists()
+    assert not gate.with_suffix(".jsonl").exists()
 
 
 @pytest.mark.parametrize("sources", [False, True])
@@ -209,7 +228,7 @@ def test_native_runner_copies_only_credentials_and_one_prompt(monkeypatch, tmp_p
         gate = Path(shlex.split(command)[-1])
         gate.with_suffix(".jsonl").write_text(serialize(hook_receipts()))
         return subprocess.CompletedProcess(argv, 0, serialize(events()), "")
-    monkeypatch.setattr(adapters, "_run_claude_process", run)
+    monkeypatch.setattr(adapters, "run_native_process", run)
     result = native.run_agy(packet(), config(), "closed-book", sources_url=None, prompt="packet", private_env_path=root)
     assert result["responses"] == {"q1": "A"}
     assert result["identity"]["max_output_tokens_effective"] == "unknown"
@@ -231,10 +250,19 @@ def test_expired_reference_setup_never_launches_candidate(monkeypatch, tmp_path)
     clock = [0.0]
     monkeypatch.setattr(native, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(native, "_binary", lambda _config: ("fixture", "a" * 64))
-    def tools(*_args):
+    original_enter = native.ReferenceServer.__enter__
+    def delayed_reference(self):
         clock[0] = 16.0
-        return [{"name": "verify_word"}], None
-    monkeypatch.setattr(adapters, "_mcp_list_tools", tools)
-    monkeypatch.setattr(adapters, "_run_claude_process", lambda *_args, **_kwargs: pytest.fail("candidate must not launch"))
+        return original_enter(self)
+    monkeypatch.setattr(native.ReferenceServer, "__enter__", delayed_reference)
+    monkeypatch.setattr(adapters, "run_native_process", lambda *_args, **_kwargs: pytest.fail("candidate must not launch"))
     with pytest.raises(adapters.AdapterError, match="timeout before"):
         native.run_agy(packet(), config(), "sources", sources_url="http://localhost:1/mcp", prompt="packet", private_env_path=root)
+
+
+@pytest.mark.parametrize("usage", [None, [], "unavailable"])
+def test_non_object_terminal_usage_fails_as_adapter_error(usage):
+    stream = events()
+    stream[-1]["result"]["usage"] = usage
+    with pytest.raises(adapters.AdapterError, match="AGY usage unavailable"):
+        native.parse_events(serialize(stream), packet(), config(), hook_receipts(), [])

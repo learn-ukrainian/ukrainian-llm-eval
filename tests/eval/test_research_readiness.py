@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,45 @@ from ukrainian_llm_eval.evidence import EvidenceStore
 from ukrainian_llm_eval.segmentation import derive_segment_plan
 
 SOURCES = "https://sources.example.invalid/mcp"
+CATALOG = [{"name": "search_text", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}}]
+
+
+@pytest.fixture(autouse=True)
+def listings(monkeypatch):
+    """Serve tool listings on loopback and record each request; nothing external is contacted."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(request["method"])
+            result = {"tools": CATALOG} if request["method"] == "tools/list" else {"serverInfo": {"name": "fixture"}}
+            body = json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "result": result}).encode()
+            sse = self.path == "/codex"
+            if sse:
+                if request["method"] == "initialize":
+                    result = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "fixture", "version": "1"}}
+                response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+                body = ("data: " + json.dumps(response, indent=2).replace("\n", "\r\ndata: ") + "\r\n\r\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream" if sse else "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+    thread.start()
+    monkeypatch.setattr(sys.modules[__name__], "SOURCES", f"http://127.0.0.1:{server.server_port}/mcp")
+    try:
+        yield seen
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def fixture(tmp_path, *, fail_large=False, paid_state=None):
@@ -192,6 +233,32 @@ def test_largest_profile_failure_preserves_every_probe(tmp_path):
     assert not (tmp_path / "execution").exists()
 
 
+def test_admission_size_is_the_exact_submitted_prompt_with_one_listing_per_cell(tmp_path, listings):
+    """Catches sizing that omits the submitted catalog or lists tools again for every segment."""
+    args, controller = fixture(tmp_path)
+    requests = []
+
+    class StopBeforeAdmission:
+        def __getattr__(self, name):
+            return getattr(controller, name)
+
+        def __call__(self, *_args, request, **_kwargs):
+            requests.append(request)
+            raise ValueError("synthetic admission stop")
+
+    readiness.check_research(*args, tmp_path / "execution", evidence_root=tmp_path / "observation",
+                             admission_probe=StopBeforeAdmission(), sources_urls={"fixture": SOURCES})
+    packets, segments, _manifest, plan, configs = args
+    expected = {condition: max(len(adapters.submission_prompt(
+        readiness.derive_segment_packet(packets["ulp"], item["item_ids"], segment_id=item["segment_id"]),
+        {**configs["fixture"], "max_tool_calls": 2}, condition, CATALOG).encode())
+        for item in segments["ulp"]["segments"]) for condition in ("closed-book", "sources")}
+    assert len(requests) == len(plan["cells"]) == 6
+    assert all(r["requirements"]["input_utf8_bytes"] == expected[r["condition"]] for r in requests)
+    assert expected["sources"] > expected["closed-book"] + len(adapters.canonical(CATALOG).encode())
+    assert listings.count("tools/list") == sum(cell["condition"] == "sources" for cell in plan["cells"]) == 3
+
+
 def test_cli_installed_entrypoint_outside_checkout_and_no_execution_switch(tmp_path):
     args, controller = fixture(tmp_path)
     argv = cli_args(tmp_path, args, controller)
@@ -290,3 +357,18 @@ def test_sources_url_scoped_to_sources_cells_and_reference_only_policy():
     # Legacy non-reference Codex still rejects Sources entirely.
     with pytest.raises(ExamError, match="unsupported until MCP isolation"):
         readiness._condition({"adapter": "codex"}, "sources", SOURCES)
+
+
+def test_codex_sizing_accepts_multiline_sse_as_native_preflight_does(listings):
+    from ukrainian_llm_eval.codex_reference_bridge import snapshot
+
+    url = SOURCES.removesuffix("/mcp") + "/codex"
+    config = {"adapter": "codex", "codex_tool_policy": "reference-only", "tools": ["search_text"],
+              "timeout_seconds": 5, "max_tool_calls": 2}
+    assert readiness.discover_reference_catalog(config, "closed-book", None) is None
+    assert not listings
+    schemas, _ = snapshot(url, config["tools"], 5, 2)
+    assert readiness.discover_reference_catalog(config, "sources", url) == CATALOG == schemas
+    assert listings == ["initialize", "notifications/initialized", "tools/list"] * 2
+    with pytest.raises(adapters.AdapterError):
+        readiness.discover_reference_catalog(config, "sources", SOURCES)

@@ -11,6 +11,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 
+from .adapters import NATIVE_OUTPUT_DEFAULT
 from .core import ExamError, _duplicate_rejecting_pairs, _reject_json_constant, digest
 
 REQUEST_SCHEMA = "ukrainian-llm-eval.admission-request.v1"
@@ -107,7 +108,9 @@ def build_admission_request(route, config, condition, *, input_utf8_bytes, tool_
             "requirements": {"input_utf8_bytes": _integer(input_utf8_bytes),
                              "max_total_input_tokens": _integer(billing["max_total_input_tokens"]),
                              "max_total_output_tokens": _integer(billing["max_total_output_tokens"]),
-                             "max_output_tokens": _integer(config["max_output_tokens"]),
+                             "max_output_tokens": (
+                                 NATIVE_OUTPUT_DEFAULT if config["max_output_tokens"] == NATIVE_OUTPUT_DEFAULT
+                                 else _integer(config["max_output_tokens"])),
                              "max_tool_calls": _integer(config["max_tool_calls"]) if condition == "sources" else 0,
                              "timeout_seconds": _integer(config["timeout_seconds"]),
                              "tool_policy_sha256": _sha(tool_policy_sha256)}}
@@ -240,7 +243,14 @@ def validate_admission_result(result, request, route, config, *, reserved_micro_
         raise ExamError("admission input token claim cannot be zero for a nonempty request")
     if required_input > _integer(capability["context_input_tokens"]) or required_input > requirements["max_total_input_tokens"]:
         raise ExamError("admission input bound exceeds context or reserved input")
-    for field in ("max_output_tokens", "max_tool_calls", "timeout_seconds"):
+    bounds = ["max_output_tokens", "max_tool_calls", "timeout_seconds"]
+    output_policies = [owner["max_output_tokens"] for owner in (requirements, capability)]
+    if NATIVE_OUTPUT_DEFAULT in output_policies:
+        # A numeric claim cannot stand in for the native policy, or the reverse.
+        if any(policy != NATIVE_OUTPUT_DEFAULT for policy in output_policies):
+            raise ExamError("admission native output policy drift")
+        bounds.remove("max_output_tokens")
+    for field in bounds:
         if _integer(capability[field]) < requirements[field]:
             raise ExamError("admission route cannot satisfy segment limits")
     return {"schema": "ukrainian-llm-eval.admission-receipt.v1", "request_sha256": request["request_sha256"],
@@ -309,7 +319,16 @@ def verify_admission_evidence(evidence, request_binding, route, composite_sha256
     if not evidence.get("complete") or evidence.get("terminal_status") != "completed":
         raise ExamError("admission evidence is not a completed approval")
     metadata = evidence["metadata"]
-    if metadata.get("execution_binding") != request_binding or metadata.get("route_sha256") != route["route_sha256"]:
+    stored_binding = metadata.get("execution_binding")
+    if not isinstance(stored_binding, dict):
+        raise ExamError("admission evidence execution binding mismatch")
+    binding = dict(stored_binding)
+    native_submission = binding.pop("native_submission", None)
+    if "native_submission" in stored_binding:
+        _exact(native_submission, {"prompt_sha256", "reference_catalog_sha256"}, "native submission")
+        for field in native_submission.values():
+            _sha(field)
+    if binding != request_binding or metadata.get("route_sha256") != route["route_sha256"]:
         raise ExamError("admission evidence execution binding mismatch")
     if metadata.get("command_sha256") != route["admission_command_sha256"] or metadata.get("composite_sha256") != composite_sha256:
         raise ExamError("admission evidence implementation drift")
@@ -334,6 +353,7 @@ def verify_admission_evidence(evidence, request_binding, route, composite_sha256
         _integer(credit)
     elif credit is not None:
         raise ExamError("admission evidence has an unexpected credit balance")
+    return native_submission
 
 
 class CommandAdmissionController:
