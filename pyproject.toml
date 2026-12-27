@@ -24,7 +24,7 @@ classifiers = [
 # Direct paid API adapters. Contract tests can run without the provider SDKs.
 api = [
   "anthropic>=0.108",
-  "google-genai==3.8.0",
+  "google-genai==3.9.0",
   "openai>=1.109",
 ]
 dev = [
