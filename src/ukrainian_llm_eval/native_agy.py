@@ -289,7 +289,9 @@ def parse_events(stdout: str, packet: Mapping[str, Any], config: Mapping[str, An
         expected_output = "\n".join(item["text"] for item in content)
         if step["tool_info"].get("output") != expected_output:
             raise adapters.AdapterError("AGY reference result evidence mismatch")
-    usage = final.get("usage", {})
+    usage = final.get("usage")
+    if not isinstance(usage, Mapping):
+        raise adapters.AdapterError("AGY usage unavailable")
     metrics = {name: usage.get(name) for name in ("input_tokens", "output_tokens", "total_tokens")}
     if any(type(value) is not int or value < 0 for value in metrics.values()):
         raise adapters.AdapterError("AGY usage unavailable")
@@ -344,15 +346,20 @@ def run_agy(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise adapters.AdapterError("AGY timeout before candidate execution")
-            result = adapters._run_claude_process(argv, cwd=workspace, env=env,
-                prompt=input_frame(prompt),
-                timeout=remaining, evidence=evidence)
-            if evidence is not None:
-                evidence("cli_result", {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
-            journal = gate.with_suffix(".jsonl")
-            journal_text = journal.read_text() if journal.exists() else ""
-            if evidence is not None:
-                evidence("agy_hook_receipts_raw", {"text": journal_text})
+            try:
+                result = adapters.run_native_process(argv, cwd=workspace, env=env,
+                    prompt=input_frame(prompt), timeout=remaining, evidence=evidence)
+                if evidence is not None:
+                    evidence("cli_result", {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr})
+            finally:
+                # The finish hook can be the only complete copy of the explanation.
+                journal = gate.with_suffix(".jsonl")
+                raw = adapters.decode_cli_streams({"text": journal.read_bytes() if journal.exists() else b""})
+                if evidence is not None:
+                    evidence("agy_hook_receipts_raw", raw)
+            if "text" not in raw:
+                raise adapters.AdapterError("AGY hook output contains invalid UTF-8")
+            journal_text = raw["text"]
             receipts = [adapters._strict_json_loads(line) for line in physical_lines(journal_text)]
             if evidence is not None:
                 evidence("agy_hook_receipts", receipts)

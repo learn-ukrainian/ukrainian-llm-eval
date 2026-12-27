@@ -37,8 +37,14 @@ def listings(monkeypatch):
             seen.append(request["method"])
             result = {"tools": CATALOG} if request["method"] == "tools/list" else {"serverInfo": {"name": "fixture"}}
             body = json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "result": result}).encode()
+            sse = self.path == "/codex"
+            if sse:
+                if request["method"] == "initialize":
+                    result = {"protocolVersion": "2025-06-18", "serverInfo": {"name": "fixture", "version": "1"}}
+                response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
+                body = ("data: " + json.dumps(response, indent=2).replace("\n", "\r\ndata: ") + "\r\n\r\n").encode()
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if sse else "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -351,3 +357,18 @@ def test_sources_url_scoped_to_sources_cells_and_reference_only_policy():
     # Legacy non-reference Codex still rejects Sources entirely.
     with pytest.raises(ExamError, match="unsupported until MCP isolation"):
         readiness._condition({"adapter": "codex"}, "sources", SOURCES)
+
+
+def test_codex_sizing_accepts_multiline_sse_as_native_preflight_does(listings):
+    from ukrainian_llm_eval.codex_reference_bridge import snapshot
+
+    url = SOURCES.removesuffix("/mcp") + "/codex"
+    config = {"adapter": "codex", "codex_tool_policy": "reference-only", "tools": ["search_text"],
+              "timeout_seconds": 5, "max_tool_calls": 2}
+    assert readiness.discover_reference_catalog(config, "closed-book", None) is None
+    assert not listings
+    schemas, _ = snapshot(url, config["tools"], 5, 2)
+    assert readiness.discover_reference_catalog(config, "sources", url) == CATALOG == schemas
+    assert listings == ["initialize", "notifications/initialized", "tools/list"] * 2
+    with pytest.raises(adapters.AdapterError):
+        readiness.discover_reference_catalog(config, "sources", SOURCES)

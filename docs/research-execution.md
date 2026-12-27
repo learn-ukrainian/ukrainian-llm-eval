@@ -99,6 +99,14 @@ for each item. Only the answers enter the saved responses and scoring. The
 explanations stay in the private raw evidence. Run identity records this as
 `output_mode: "answer-first"`; every other adapter remains `"flat"`.
 
+If a native CLI emits invalid UTF-8 on either pipe, the attempt fails.
+The private event log keeps the original bytes of each affected stream as
+`stdout_raw_base64` or `stderr_raw_base64`. A timeout retains the same
+representation for any incomplete characters. AGY also preserves the raw
+finish hook journal, which may contain the only complete explanation.
+Cursor checks the terminal text against all assistant text, including
+commentary flushed before a tool call. Only the final answer is scored.
+
 Run a plan with private evidence storage as follows:
 
 ```sh

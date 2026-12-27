@@ -17,7 +17,6 @@ capability, not an exam cheat.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -595,7 +594,7 @@ def _bounded_capture(
     returncode: int | None,
     *,
     incomplete_io: list[str],
-) -> tuple[dict[str, Any], list[str]]:
+) -> dict[str, Any]:
     """Return strict text output or bounded raw bytes for decode failures."""
 
     capture: dict[str, Any] = {
@@ -605,15 +604,8 @@ def _bounded_capture(
         "io_incomplete": bool(incomplete_io),
         "incomplete_io": incomplete_io,
     }
-    invalid_streams: list[str] = []
-    for name in ("stdout", "stderr"):
-        raw = bytes(output[name])
-        try:
-            capture[name] = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            invalid_streams.append(name)
-            capture[f"{name}_raw_base64"] = base64.b64encode(raw).decode("ascii")
-    return capture, invalid_streams
+    capture.update(adapters.decode_cli_streams(output))
+    return capture
 
 
 def _close_selector_stream(selector: selectors.BaseSelector, stream: Any) -> None:
@@ -710,11 +702,9 @@ def _run_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: 
     for key in list(selector.get_map().values()):
         _close_selector_stream(selector, key.fileobj)
     selector.close()
-    capture, invalid_streams = _bounded_capture(
+    capture = _bounded_capture(
         output, truncated, process.returncode, incomplete_io=incomplete_io,
     )
-    if invalid_streams:
-        capture["invalid_utf8_streams"] = invalid_streams
     if not reaped:
         if evidence is not None:
             evidence("cli_io_incomplete", capture)
@@ -731,7 +721,7 @@ def _run_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: 
         if evidence is not None:
             evidence("cli_stream_error", capture)
         raise _fail("Codex CLI stream read failed")
-    if invalid_streams:
+    if "invalid_utf8_streams" in capture:
         if evidence is not None:
             evidence("cli_invalid_utf8", capture)
         raise _fail("Codex CLI emitted invalid UTF-8")

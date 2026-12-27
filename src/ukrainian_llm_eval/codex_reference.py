@@ -98,6 +98,14 @@ def load_control(root: Path, config: dict, probe: native._CliProbe, catalog_iden
     return receipt
 
 
+def reference_snapshot(config, sources_url):
+    """Use the same bridge and private diagnostic boundary for sizing and preflight."""
+    try:
+        return snapshot(sources_url, config["tools"], config["timeout_seconds"], config["max_tool_calls"])
+    except Exception:  # noqa: BLE001 - upstream diagnostics may contain private endpoints
+        raise native._fail("native reference metadata unavailable before inference") from None
+
+
 def prepare(config: dict, condition: str, sources_url: str | None, private_env_path: Any):
     config = native.validate_config(config)
     condition_policy(config, condition, sources_url)
@@ -107,10 +115,7 @@ def prepare(config: dict, condition: str, sources_url: str | None, private_env_p
     catalog, catalog_identity = codex_catalog.bundled_catalog(probe, config["model"], config["timeout_seconds"])
     receipt = load_control(root, config, probe, catalog_identity)
     if condition == "sources":
-        try:
-            schemas, server = snapshot(sources_url, config["tools"], config["timeout_seconds"], config["max_tool_calls"])
-        except Exception:  # noqa: BLE001 - upstream diagnostics may contain private endpoints
-            raise native._fail("native reference metadata unavailable before inference") from None
+        schemas, server = reference_snapshot(config, sources_url)
         if schemas != receipt["schemas"] or server != receipt["source_server_sha256"]:
             raise native._fail("native reference schema or server drift before inference")
     return config, root, probe, catalog, catalog_identity, receipt

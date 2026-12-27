@@ -18,7 +18,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -508,34 +507,10 @@ def _run_cursor_process(
     timeout: int,
     evidence: Callable[[str, Any], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    if evidence is not None:
-        evidence("candidate_submission", adapters.submission_record(prompt))
     try:
-        process = subprocess.Popen(
-            argv,
-            cwd=str(cwd),
-            env=dict(env),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        stdout, stderr = process.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (NameError, ProcessLookupError, OSError):
-            if "process" in locals():
-                process.kill()
-        if "process" in locals():
-            stdout, stderr = process.communicate()
-            if evidence is not None:
-                evidence("cli_timeout", {"stdout": stdout, "stderr": stderr, "returncode": process.returncode})
-        raise _fail("cursor-agent CLI timeout") from exc
-    except OSError as exc:
-        raise _fail("cursor-agent CLI invocation failed") from exc
-    return subprocess.CompletedProcess(argv, process.returncode, stdout=stdout, stderr=stderr)
+        return adapters.run_native_process(argv, cwd=cwd, env=env, prompt=prompt, timeout=timeout, evidence=evidence)
+    except adapters.AdapterError as exc:
+        raise _fail(f"cursor-agent {exc}") from exc
 
 
 def _usage_number(value: Any) -> int | float | None:
@@ -824,11 +799,10 @@ def _parse_stream_envelope(
             # type=tool_call events. Counting them here would reopen policy holes.
             if event.get("subtype") == "tool_call" or _tool_name(event) is not None:
                 raise _fail("CLI tool call surface is malformed")
-            # Skip partial-stream duplicates when present.
-            if event.get("model_call_id") is not None:
-                continue
+            # We never request partial output. Text flushed before a tool call
+            # carries model_call_id and contributes to the terminal result.
             text = _assistant_text(event)
-            if text is not None and text.strip():
+            if text:
                 answer_segments.append(text)
             continue
         if event_type == "result":
@@ -859,6 +833,10 @@ def _parse_stream_envelope(
         raise _fail("CLI stream envelope incomplete")
     if not allowed_tools and tool_calls:
         raise _fail(_TOOL_POLICY_ERROR)
+    # Interior whitespace contributes to the result. Trailing blank events
+    # do not replace the last substantive assistant segment.
+    while answer_segments and not answer_segments[-1].strip():
+        answer_segments.pop()
     answer_content = answer_segments[-1] if answer_segments else None
     responses = None
     answer_failure_reason = None

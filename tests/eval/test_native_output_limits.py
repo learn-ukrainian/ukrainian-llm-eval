@@ -52,8 +52,7 @@ def output_fields(identity):
 def spy_child(monkeypatch):
     """Record the argv and environment of each real child process."""
     seen = []
-    for owner, name in ((adapters, "_run_claude_process"), (native_codex, "_run_process"),
-                        (native_cursor, "_run_cursor_process")):
+    for owner, name in ((adapters, "run_native_process"), (native_codex, "_run_process")):
         real = getattr(owner, name)
 
         def run(argv, *, _real=real, **kwargs):
@@ -119,6 +118,9 @@ def research(selection, *, metered=False):
         del suites[0]["limits"]["max_output_tokens"]
     else:
         suites[0]["limits"]["max_output_tokens"] = selection
+    if selection == NATIVE:
+        for route in routes:
+            route["config"] = configs[route["route_id"]]
     manifest = build_experiment_manifest(manifest["protocol_sha256"], suites, routes,
                                          scorer_sha256=manifest["scorer_sha256"],
                                          tool_policy_sha256=manifest["tool_policy_sha256"])

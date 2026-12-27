@@ -5,6 +5,7 @@ not authorize a live route. Only credential and control probes are replaced.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import sys
@@ -16,6 +17,7 @@ from test_physical_json_framing import TASKS, task_fixture
 
 from ukrainian_llm_eval import adapters, codex_reference, native_agy, native_codex, native_cursor, runner
 from ukrainian_llm_eval.evidence import EvidenceStore
+from ukrainian_llm_eval.execution import execute_attempt
 
 ROUTES = [("codex", "gpt-6.1-sol"), ("codex", "gpt-6-luna"), ("agy", "gemini-3.8-flash-high"),
           ("cursor", "grok-4.7"), ("claude", "claude-sonnet-5-5"), ("claude", "claude-opus-5-5")]
@@ -257,3 +259,66 @@ def test_non_boolean_checklist_is_rejected_before_preflight(intent, tmp_path, mo
     with pytest.raises(runner.ExamError, match="boolean"):
         runner.run_exam(task_fixture("nmt")[0], config("claude", ROUTES[4][1], tmp_path / "unused"), "closed-book",
                         preflight_checklist=intent)
+
+
+@pytest.mark.parametrize("adapter,model", [ROUTES[2], ROUTES[3], ROUTES[4]])
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_cut_utf8_finalizes_failed_attempt_with_lossless_private_evidence(
+    adapter, model, stream, tmp_path, monkeypatch,
+):
+    """The real child reader must not discard preceding records or score a valid prefix."""
+    packet, _, answers, _ = task_fixture("nmt")
+    marker = "private-explanation-only"
+    wire = wire_responses(answers, marker)
+    binary, _, _ = fake_binary(tmp_path, adapter, model, answers, wire=wire)
+    # Append a partial record to the real fixture output, after the complete answer.
+    cut = b'{"detail":"\xe2\x82'
+    with binary.open("a") as script:
+        script.write(f"""
+sys.stdout.flush()
+sys.stderr.flush()
+sys.{stream}.buffer.write({cut!r})
+""")
+    mock_probes(monkeypatch, tmp_path, binary)
+    root = tmp_path / "private"
+    result, _ = execute_attempt(packet, config(adapter, model, binary), "closed-book", root, attempt_id="cut")
+    receipt = EvidenceStore(root).verify("cut")
+    assert receipt["complete"] and receipt["terminal_status"] == "failed"
+    assert result == receipt["result"] and result["status"] == "failed"
+    assert result["failure_reason"] == "output_error"
+    assert result["responses"] == dict.fromkeys(answers)
+    assert marker not in json.dumps(result) and "raw_base64" not in json.dumps(result)
+    log = root / "attempts/cut/events.jsonl"
+    assert log.stat().st_mode & 0o077 == 0
+    events = {e["kind"]: e["payload"] for e in map(json.loads, log.read_text().strip().split("\n"))}
+    capture = events["cli_invalid_utf8"]
+    assert capture["invalid_utf8_streams"] == [stream]
+    raw = base64.b64decode(capture[stream + "_raw_base64"], validate=True)
+    assert raw.endswith(cut) and stream not in capture
+    if stream == "stdout":
+        assert marker.encode() in raw
+        assert capture["stderr"] == ""
+    else:
+        assert raw == cut and marker in capture["stdout"]
+    if adapter == "agy":
+        assert json.loads(events["agy_hook_receipts_raw"]["text"])["call"]["args"] == wire
+
+
+def test_agy_truncated_hook_journal_is_private_and_never_scored(tmp_path, monkeypatch):
+    adapter, model = ROUTES[2]
+    packet, _, answers, _ = task_fixture("ulp")
+    binary, _, _ = fake_binary(tmp_path, adapter, model, answers)
+    with binary.open("a") as script:
+        script.write(r"""
+with gate.with_suffix('.jsonl').open('ab') as journal:
+    journal.write(b'\xf0\x9f')
+""")
+    mock_probes(monkeypatch, tmp_path, binary)
+    root = tmp_path / "attempts"
+    result, _ = execute_attempt(packet, config(adapter, model, binary), "closed-book", root, attempt_id="hook")
+    assert result["responses"] == dict.fromkeys(answers)
+    assert EvidenceStore(root).verify("hook")["terminal_status"] == "failed"
+    events = (root / "attempts/hook/events.jsonl").read_text().split("\n")
+    raw, = [e["payload"] for e in map(json.loads, filter(None, events)) if e["kind"] == "agy_hook_receipts_raw"]
+    assert base64.b64decode(raw["text_raw_base64"], validate=True).endswith(b"\xf0\x9f")
+    assert "text_raw_base64" not in json.dumps(result)

@@ -218,7 +218,9 @@ def test_invalid_answer_preserves_candidate_failure(tmp_path: Path, monkeypatch:
     assert is_candidate_response_failure(trial, expected_response_ids=["opaque-1"])
 
 
-def test_sources_mirrors_proxy_and_counts_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("prefix", ["plain", "tagged", "tagged-with-space"])
+def test_sources_mirrors_proxy_and_counts_tools(prefix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pre-tool text tagged with model_call_id must not cause a false result mismatch."""
     events = [
         {
             "type": "system",
@@ -263,6 +265,11 @@ def test_sources_mirrors_proxy_and_counts_tools(tmp_path: Path, monkeypatch: pyt
             "usage": {"inputTokens": 11, "outputTokens": 4},
         },
     ]
+    if prefix != "plain":
+        events[1]["model_call_id"] = "turn-1"
+    if prefix == "tagged-with-space":
+        events.insert(2, dict(events[1], message={"role": "assistant", "content": " \n"}))
+        events[-1]["result"] = events[-1]["result"].replace("Checking Sources", "Checking Sources \n")
     binary = _fixture_cli(tmp_path, stream=events)
     monkeypatch.setattr(native_cursor, "_assert_no_global_mcp", lambda: None)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -341,13 +348,15 @@ def test_parser_counts_paired_tool_events_once() -> None:
     assert parsed.responses == {"opaque-1": "A"}
 
 
-@pytest.mark.parametrize("shape", ["two-answers", "unmatched-prefix", "late-assistant"])
+@pytest.mark.parametrize("shape", ["two-answers", "hidden-tagged-answer", "unmatched-prefix", "late-assistant"])
 def test_cursor_rejects_unmatched_or_repeated_answer_evidence(shape):
     events = _stream_events()
     answer = events[1]["message"]["content"][0]["text"]
     if shape == "two-answers":
         events.insert(1, events[1].copy())
         events[-1]["result"] = answer + answer
+    elif shape == "hidden-tagged-answer":
+        events.insert(1, dict(events[1], model_call_id="turn-1"))
     elif shape == "unmatched-prefix":
         events[-1]["result"] = "Unrecorded commentary. " + answer
     else:

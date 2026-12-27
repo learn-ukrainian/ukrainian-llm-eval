@@ -76,6 +76,13 @@ namespace with the same cap.
   `tool_policy_sha256`.
 * Optional: `repeats`, `new_spend_cap_micro_usd`, `spending_policy`.
 
+If any suite selects `"native-default"`, include the base configuration object
+as `config` on each route in the private specification. Use the same object
+as the runtime input for that route. Planning checks its canonical digest
+against `config_sha256` and validates native output support before writing
+either file. The manifest retains only the configuration digest. Omit
+`config` for integer-only plans, whose format is unchanged.
+
 The specification is the constructor input. A completed `experiment.json` is
 not a specification: it contains derived fields such as
 `experiment_manifest_sha256`, `evidence_status`, and `execution_admission`,

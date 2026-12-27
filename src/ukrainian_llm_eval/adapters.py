@@ -394,7 +394,12 @@ def discover_reference_catalog(
     if condition != "sources" or not is_answer_first(config) or not config["tools"]:
         return None  # a Sources cell without tools has nothing to list and fails preflight
     _condition_policy(config, condition, sources_url)
-    tools, _identity = _mcp_list_tools(str(sources_url), config["timeout_seconds"])
+    if config["adapter"] == "codex" and config.get("codex_tool_policy") == "reference-only":
+        from .codex_reference import reference_snapshot
+
+        tools, _identity = reference_snapshot(config, sources_url)
+    else:
+        tools, _identity = _mcp_list_tools(str(sources_url), config["timeout_seconds"])
     return reference_catalog(tools, config["tools"])
 
 
@@ -1005,27 +1010,57 @@ def submission_record(stdin: str) -> dict[str, Any]:
     return {"stdin": stdin, "sha256": hashlib.sha256(stdin.encode("utf-8")).hexdigest()}
 
 
-def _run_claude_process(argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: str, timeout: int, evidence: Callable[[str, Any], None] | None = None) -> subprocess.CompletedProcess[str]:
-    """Kill the whole CLI process group so an MCP proxy cannot survive a timeout."""
+def decode_cli_streams(output: Mapping[str, bytes | bytearray]) -> dict[str, Any]:
+    """Keep undecodable streams byte-for-byte in private evidence, never as scoreable text."""
+    capture: dict[str, Any] = {}
+    for name, raw in output.items():
+        try:
+            capture[name] = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            capture.setdefault("invalid_utf8_streams", []).append(name)
+            capture[f"{name}_raw_base64"] = base64.b64encode(raw).decode("ascii")
+    return capture
+
+
+def _native_pipe_capture(stdout: bytes, stderr: bytes, returncode: int) -> dict[str, Any]:
+    capture = decode_cli_streams({"stdout": stdout, "stderr": stderr})
+    # Preserve the former text-mode newline contract on valid text only.
+    for name in ("stdout", "stderr"):
+        if name in capture:
+            capture[name] = capture[name].replace("\r\n", "\n").replace("\r", "\n")
+    return {"returncode": returncode, **capture}
+
+
+def run_native_process(
+    argv: list[str], *, cwd: Path, env: Mapping[str, str], prompt: str, timeout: float,
+    evidence: Callable[[str, Any], None] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Read both pipes as bytes, including after a timeout kills the process group."""
     if evidence is not None:
         evidence("candidate_submission", submission_record(prompt))
     try:
-        process = subprocess.Popen(argv, cwd=str(cwd), env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        stdout, stderr = process.communicate(prompt, timeout=timeout)
+        process = subprocess.Popen(
+            argv, cwd=str(cwd), env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True,
+        )
+        stdout, stderr = process.communicate(prompt.encode("utf-8"), timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except (NameError, ProcessLookupError, OSError):
-            if "process" in locals():
-                process.kill()
-        if "process" in locals():
-            stdout, stderr = process.communicate()
-            if evidence is not None:
-                evidence("cli_timeout", {"stdout": stdout, "stderr": stderr, "returncode": process.returncode})
+        except OSError:
+            process.kill()
+        stdout, stderr = process.communicate()
+        if evidence is not None:
+            evidence("cli_timeout", _native_pipe_capture(stdout, stderr, process.returncode))
         raise AdapterError("CLI timeout") from exc
     except OSError as exc:
         raise AdapterError("CLI invocation failed") from exc
-    return subprocess.CompletedProcess(argv, process.returncode, stdout=stdout, stderr=stderr)
+    capture = _native_pipe_capture(stdout, stderr, process.returncode)
+    if "invalid_utf8_streams" in capture:
+        if evidence is not None:
+            evidence("cli_invalid_utf8", capture)
+        raise AdapterError("CLI output contains invalid UTF-8")
+    return subprocess.CompletedProcess(argv, process.returncode, stdout=capture["stdout"], stderr=capture["stderr"])
 
 
 def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: str, *, sources_url: str | None, prompt: str, evidence: Callable[[str, Any], None] | None = None) -> dict[str, Any]:
@@ -1082,7 +1117,7 @@ def run_claude(packet: Mapping[str, Any], config: Mapping[str, Any], condition: 
             argv.extend(["--allowedTools", ",".join(_tool_ref(tool) for tool in checked["tools"])])
         started = time.monotonic()
         process_options = {"evidence": evidence} if evidence is not None else {}
-        completed = _run_claude_process(argv, cwd=root, env=_child_env(checked["max_output_tokens"]), prompt=prompt, timeout=checked["timeout_seconds"], **process_options)
+        completed = run_native_process(argv, cwd=root, env=_child_env(checked["max_output_tokens"]), prompt=prompt, timeout=checked["timeout_seconds"], **process_options)
         elapsed = time.monotonic() - started
         if evidence is not None:
             evidence("cli_result", {"returncode": completed.returncode, "stdout": completed.stdout, "stderr": completed.stderr})

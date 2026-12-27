@@ -198,6 +198,7 @@ def test_cli_native_output_default_is_frozen_and_read_by_run_research(monkeypatc
     assert invoke(*argv, cwd=tmp_path).returncode == 2
     assert not out_manifest.exists() and not out_plan.exists()
     spec["suites"][0]["limits"]["max_output_tokens"] = "native-default"
+    spec["routes"][0]["config"] = configs["fixture"]
     write(tmp_path / "specification.json", spec)
     result = invoke(*argv, cwd=tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -226,6 +227,7 @@ def test_cli_native_output_default_is_frozen_and_read_by_run_research(monkeypatc
     frozen, effective = seen[0]
     assert frozen["suites"][0]["limits"]["max_output_tokens"] == "native-default"
     assert effective["max_output_tokens"] == "native-default"
+    assert "config" not in frozen["routes"][0]
 
 
 @pytest.mark.parametrize("drift", [None, "catalog", "prompt", "receipt"])
@@ -314,3 +316,28 @@ def test_native_research_binds_measured_submission_before_candidate_and_on_resum
                             lambda *_: pytest.fail("completed attempts must use preserved admission evidence"))
         assert list(scheduling.run_research(*args, **options, resume=True)) == progress
         assert len(launched) == len(probed) == 12
+
+
+@pytest.mark.parametrize("fault", ["absent", "malformed", "digest-drift", "unsupported"])
+def test_native_plan_rejects_unproven_adapter_before_writing_either_artifact(tmp_path, fault):
+    from ukrainian_llm_eval.core import digest
+    from ukrainian_llm_eval.runner import validate_config
+
+    _, _, manifest, _, configs = inputs()
+    spec = {name: manifest[name] for name in ("protocol_sha256", "suites", "routes", "scorer_sha256",
+                                             "tool_policy_sha256")}
+    spec["suites"][0]["limits"]["max_output_tokens"] = "native-default"
+    route = spec["routes"][0]
+    if fault == "unsupported":
+        config = validate_config(dict(configs["fixture"], adapter="chat-http", endpoint_env="FIXTURE_ENDPOINT"))
+        route.update(config=config, config_sha256=digest(config))
+    elif fault == "digest-drift":
+        route["config"] = dict(configs["fixture"], model="other")
+    elif fault == "malformed":
+        route.update(config={"adapter": "claude"}, config_sha256=digest({"adapter": "claude"}))
+    source = write(tmp_path / "spec.json", spec)
+    manifest_path, plan_path = tmp_path / "manifest.json", tmp_path / "plan.json"
+    result = invoke("plan-research", "--specification", source, "--manifest", manifest_path,
+                    "--execution-plan", plan_path, cwd=tmp_path)
+    assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert not manifest_path.exists() and not plan_path.exists()

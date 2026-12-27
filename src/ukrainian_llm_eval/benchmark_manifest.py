@@ -13,7 +13,7 @@ import json
 import re
 from typing import Any
 
-from .adapters import NATIVE_OUTPUT_DEFAULT
+from .adapters import ANSWER_FIRST_ADAPTERS, NATIVE_OUTPUT_DEFAULT
 from .core import (
     ExamError,
     _duplicate_rejecting_pairs,
@@ -708,6 +708,36 @@ def build_experiment_manifest(
     and validate the receipt before any provider request is allowed.
     """
 
+    # Only the planning input can supply a base configuration. Keep it out
+    # of frozen manifests, which are also used by offline scoring.
+    limits = (_require_dict(_require_dict(suite, "suite").get("limits"), "suite.limits")
+              for suite in _require_list(suites, "suites"))
+    native = any(limit.get("max_output_tokens") == NATIVE_OUTPUT_DEFAULT for limit in limits)
+    if native:
+        from .runner import validate_config
+
+        bindings = []
+        for route in _require_list(routes, "routes"):
+            binding = _require_dict(route, "route").copy()
+            config = _require_dict(binding.pop("config", None), "native output default route.config")
+            if digest(config) != binding.get("config_sha256"):
+                raise ExamError("native output default route.config does not match config_sha256")
+            adapter = config.get("adapter")
+            if not isinstance(adapter, str) or adapter not in ANSWER_FIRST_ADAPTERS:
+                raise ExamError("native output default requires a supported native adapter")
+            validate_config(config)
+            bindings.append(binding)
+        routes = bindings
+    return _build_experiment_manifest(protocol_sha256, suites, routes, scorer_sha256=scorer_sha256,
+                                      tool_policy_sha256=tool_policy_sha256, repeats=repeats,
+                                      new_spend_cap_micro_usd=new_spend_cap_micro_usd, spending_policy=spending_policy)
+
+
+def _build_experiment_manifest(
+    protocol_sha256: str, suites: list[dict[str, Any]], routes: list[dict[str, Any]], *,
+    scorer_sha256: str, tool_policy_sha256: str, repeats: int, new_spend_cap_micro_usd: int,
+    spending_policy: dict[str, Any] | None,
+) -> dict[str, Any]:
     protocol, checked_suites, checked_routes, scorer, tool_policy, count, cap = _normalise_experiment_inputs(
         protocol_sha256, suites, routes, scorer_sha256, tool_policy_sha256, repeats, new_spend_cap_micro_usd
     )
@@ -750,7 +780,7 @@ def validate_experiment_manifest(manifest: Any) -> dict[str, Any]:
         raise ExamError("experiment manifest must not claim evidence verification")
     if checked["execution_admission"] != "requires_authoritative_runtime_preflight":
         raise ExamError("experiment manifest must require authoritative runtime preflight")
-    rebuilt = build_experiment_manifest(
+    rebuilt = _build_experiment_manifest(
         checked["protocol_sha256"], checked["suites"], checked["routes"],
         scorer_sha256=checked["scorer_sha256"], tool_policy_sha256=checked["tool_policy_sha256"],
         repeats=checked["repeats"], new_spend_cap_micro_usd=checked["new_spend_cap_micro_usd"],

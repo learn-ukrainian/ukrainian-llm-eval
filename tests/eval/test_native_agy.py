@@ -146,7 +146,7 @@ def test_parallel_hooks_cannot_exceed_total_call_cap(tmp_path):
     gate = tmp_path / "gate.json"
     gate.write_text(json.dumps({"tools": ["verify_word"], "max_tool_calls": 1, "deadline": time.monotonic() + 10}))
     def invoke(_index):
-        result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=json.dumps({"toolCall": {"name": "call_mcp_tool", "args": reference_args()}}), text=True, capture_output=True, check=True)
+        result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=json.dumps({"toolCall": {"name": "call_mcp_tool", "args": reference_args()}}), text=True, capture_output=True, check=True, timeout=10)
         return json.loads(result.stdout)["decision"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(invoke, range(4)))
@@ -160,13 +160,13 @@ def test_parallel_hooks_cannot_exceed_total_call_cap(tmp_path):
     b'{"toolCall":{"name":"finish","args":{"value":NaN}}}',
     b'{"toolCall":{"name":"finish","args":{"value":1e999}}}',
     br'{"toolCall":{"name":"finish","args":{"value":"\ud800"}}}',
-    b'{"toolCall":{"name":"finish","args":{}}}' + b' ' * 2_000_000,
+    pytest.param(b'{"toolCall":{"name":"finish","args":{}}}' + b' ' * 2_000_000, id="over-limit"),
 ])
 def test_ambiguous_or_unrecordable_hook_payload_never_reaches_journal(tmp_path, raw):
     gate = tmp_path / "gate.json"
     gate.write_text(json.dumps({"tools": [], "max_tool_calls": 1, "deadline": time.monotonic() + 10}))
     result = subprocess.run([sys.executable, agy_hook.__file__, str(gate)], input=raw,
-                            capture_output=True, check=True)
+                            capture_output=True, check=True, timeout=10)
     assert json.loads(result.stdout)["decision"] == "deny"
     assert not gate.with_suffix(".state").exists()
     assert not gate.with_suffix(".jsonl").exists()
@@ -228,7 +228,7 @@ def test_native_runner_copies_only_credentials_and_one_prompt(monkeypatch, tmp_p
         gate = Path(shlex.split(command)[-1])
         gate.with_suffix(".jsonl").write_text(serialize(hook_receipts()))
         return subprocess.CompletedProcess(argv, 0, serialize(events()), "")
-    monkeypatch.setattr(adapters, "_run_claude_process", run)
+    monkeypatch.setattr(adapters, "run_native_process", run)
     result = native.run_agy(packet(), config(), "closed-book", sources_url=None, prompt="packet", private_env_path=root)
     assert result["responses"] == {"q1": "A"}
     assert result["identity"]["max_output_tokens_effective"] == "unknown"
@@ -255,6 +255,14 @@ def test_expired_reference_setup_never_launches_candidate(monkeypatch, tmp_path)
         clock[0] = 16.0
         return original_enter(self)
     monkeypatch.setattr(native.ReferenceServer, "__enter__", delayed_reference)
-    monkeypatch.setattr(adapters, "_run_claude_process", lambda *_args, **_kwargs: pytest.fail("candidate must not launch"))
+    monkeypatch.setattr(adapters, "run_native_process", lambda *_args, **_kwargs: pytest.fail("candidate must not launch"))
     with pytest.raises(adapters.AdapterError, match="timeout before"):
         native.run_agy(packet(), config(), "sources", sources_url="http://localhost:1/mcp", prompt="packet", private_env_path=root)
+
+
+@pytest.mark.parametrize("usage", [None, [], "unavailable"])
+def test_non_object_terminal_usage_fails_as_adapter_error(usage):
+    stream = events()
+    stream[-1]["result"]["usage"] = usage
+    with pytest.raises(adapters.AdapterError, match="AGY usage unavailable"):
+        native.parse_events(serialize(stream), packet(), config(), hook_receipts(), [])

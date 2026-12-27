@@ -32,7 +32,7 @@ def test_native_context_selector_records_requested_and_canonical_models(monkeypa
               "effort": "low", "timeout_seconds": 30, "max_output_tokens": 100,
               "max_tool_calls": 1, "repeats": 1, "tools": [], "corpus_id": None}
     monkeypatch.setattr(adapters, "_claude_capabilities", lambda *a, **k: ("claude", "fixture"))
-    monkeypatch.setattr(adapters, "_run_claude_process", lambda *a, **k:
+    monkeypatch.setattr(adapters, "run_native_process", lambda *a, **k:
                         subprocess.CompletedProcess([], 0, _stream(_events()), ""))
     monkeypatch.setattr(adapters, "response_schema", lambda p, **k: {})
     trial = adapters.run_claude(_packet(), config, "closed-book", sources_url=None, prompt="Synthetic")

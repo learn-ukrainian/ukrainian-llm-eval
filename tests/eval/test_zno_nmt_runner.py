@@ -217,7 +217,7 @@ def test_claude_empty_builtins_and_model_drift_is_rejected(monkeypatch: pytest.M
         )
         return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="provider output must not be retained")
 
-    monkeypatch.setattr(adapters, "_run_claude_process", fake_run)
+    monkeypatch.setattr(adapters, "run_native_process", fake_run)
     with pytest.raises(adapters.AdapterError, match="model drift"):
         adapters.run_claude(_packet(), config, "closed-book", sources_url=None, prompt="exam")
     assert observed["argv"][observed["argv"].index("--tools") + 1] == ""
@@ -249,7 +249,7 @@ def test_claude_refusal_keeps_failure_and_exact_model_controls(monkeypatch, cond
         assert argv[argv.index("--effort") + 1] == effort
         return subprocess.CompletedProcess(argv, 1, stdout="Synthetic classifier refusal", stderr="")
 
-    monkeypatch.setattr(adapters, "_run_claude_process", refuse)
+    monkeypatch.setattr(adapters, "run_native_process", refuse)
     with pytest.raises(adapters.AdapterError, match="CLI invocation failed"):
         adapters.run_claude(_packet(), config, condition,
                             sources_url="https://sources.invalid/mcp" if condition == "sources" else None,
@@ -513,17 +513,20 @@ def test_runner_retains_preflight_hashes_without_provider_logs(monkeypatch: pyte
     assert prompt_args["max_tool_calls"] == 2
 
 
-def test_native_timeout_kills_its_whole_process_group(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+@pytest.mark.parametrize("cut", [False, True])
+def test_native_timeout_kills_its_whole_process_group_and_preserves_partial_bytes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, cut: bool,
+) -> None:
     seen: dict[str, Any] = {}
 
     class TimedOutProcess:
         pid = 321
         returncode = -9
 
-        def communicate(self, _prompt: str | None = None, *, timeout: int | None = None):
+        def communicate(self, _prompt: bytes | None = None, *, timeout: int | None = None):
             if timeout is not None:
                 raise subprocess.TimeoutExpired("claude", timeout)
-            return "partial output", "partial diagnostics"
+            return b"partial output" + (b"\xe2" if cut else b""), b"partial diagnostics"
 
         def kill(self) -> None:
             raise AssertionError("process-group kill should be preferred")
@@ -535,11 +538,15 @@ def test_native_timeout_kills_its_whole_process_group(monkeypatch: pytest.Monkey
     monkeypatch.setattr(adapters.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(adapters.os, "killpg", lambda pid, sig: seen.update(kill=(pid, sig)))
     with pytest.raises(adapters.AdapterError, match="timeout"):
-        adapters._run_claude_process(["claude"], cwd=tmp_path, env={}, prompt="exam", timeout=1,
+        adapters.run_native_process(["claude"], cwd=tmp_path, env={}, prompt="exam", timeout=1,
                                     evidence=lambda kind, payload: seen.update(evidence=(kind, payload)))
     assert seen["start_new_session"] is True
     assert seen["kill"] == (321, adapters.signal.SIGKILL)
-    assert seen["evidence"] == ("cli_timeout", {"stdout": "partial output", "stderr": "partial diagnostics", "returncode": -9})
+    if cut:
+        assert seen["evidence"] == ("cli_timeout", {"stdout_raw_base64": "cGFydGlhbCBvdXRwdXTi",
+            "invalid_utf8_streams": ["stdout"], "stderr": "partial diagnostics", "returncode": -9})
+    else:
+        assert seen["evidence"] == ("cli_timeout", {"stdout": "partial output", "stderr": "partial diagnostics", "returncode": -9})
 
 
 def test_http_evidence_preserves_rejected_response_without_transport_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
