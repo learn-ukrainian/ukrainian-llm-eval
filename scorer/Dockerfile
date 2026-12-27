@@ -1,4 +1,4 @@
-FROM cgr.dev/chainguard/wolfi-base@sha256:37b0731176b66bf79b928f00b7f0c650d18c633a862ac6b131eef58d2072e709
+FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 COPY requirements.lock model.lock /opt/scorer/
 RUN apk add --no-cache python-3.11=3.11.18-r2 libstdc++=16.2.0-r5 \
     && apk add --no-cache --virtual .scorer-build py3.11-pip=26.2.2-r3 \
