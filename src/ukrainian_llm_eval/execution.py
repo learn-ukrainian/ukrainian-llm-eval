@@ -32,6 +32,7 @@ def execute_attempt(
     attempt_id: str | None = None,
     segment_context: Mapping[str, Any] | None = None,
     request_budget: Any = None,
+    admitted_submission: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Allocate evidence before execution; retain incomplete attempts on interruption.
 
@@ -78,8 +79,10 @@ def execute_attempt(
     store = EvidenceStore(evidence_dir)
     attempt = store.start(metadata, attempt_id=attempt_id)
     budget_options = {"request_budget": request_budget} if request_budget is not None else {}
+    submission_options = {"admitted_submission": admitted_submission} if admitted_submission is not None else {}
     result = run_exam(
-        packet, config, condition, sources_url=sources_url, evidence=attempt.append, **budget_options
+        packet, config, condition, sources_url=sources_url, evidence=attempt.append,
+        **budget_options, **submission_options
     )
     receipt = attempt.finalize(result, status="completed" if result["status"] == "ok" else "failed")
     return result, receipt

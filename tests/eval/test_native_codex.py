@@ -171,12 +171,12 @@ def _assert_closed_object_nodes(schema: dict[str, Any]) -> None:
 
 
 def test_packet_response_schema_has_exact_question_and_row_keys() -> None:
-    schema = native_codex.adapters.response_schema(_matching_packet())
+    schema = native_codex.adapters.response_schema(_matching_packet(), answer_first=True)
     _assert_closed_object_nodes(schema)
     responses = schema["properties"]["responses"]
     assert responses["required"] == ["single-1", "matching-1"]
     assert set(responses["properties"]) == {"single-1", "matching-1"}
-    matching = responses["properties"]["matching-1"]["anyOf"][0]
+    matching = responses["properties"]["matching-1"]["properties"]["answer"]["anyOf"][0]
     assert matching["required"] == ["row-a", "row-b"]
     assert set(matching["properties"]) == {"row-a", "row-b"}
 
@@ -312,9 +312,10 @@ def test_process_evidence_callback_retains_its_open_file_descriptor(
             timeout=timeout,
             evidence=evidence,
         )
-    assert len(handles) == 1
-    handles[0].write(b"-still-open")
-    handles[0].close()
+    assert len(handles) == 2  # the stdin record, then the failure record
+    for handle in handles:
+        handle.write(b"-still-open")
+        handle.close()
     assert retained.read_bytes() == b"callback-still-open"
 
 
@@ -514,7 +515,7 @@ def test_run_uses_fresh_home_structured_envelope_and_raw_evidence(monkeypatch: p
             {"type": "thread.started", "thread_id": "fresh-session"},
             {"type": "item.completed", "item": {"id": "warning", "type": "error", "message": "synthetic bootstrap warning"}},
             {"type": "turn.started"},
-            {"type": "item.completed", "item": {"type": "agent_message", "text": '{"responses":{"opaque-1":"A"}}'}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}},
             {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7}},
         ]
         return subprocess.CompletedProcess(argv, 0, "\n".join(json.dumps(event) for event in stream), "private-stderr")
@@ -532,7 +533,7 @@ def test_run_uses_fresh_home_structured_envelope_and_raw_evidence(monkeypatch: p
     assert result["identity"]["entrypoint_sha256"] == "b" * 64
     assert result["identity"]["native_runtime_sha256"] == "c" * 64
     assert dict(events)["cli_invocation"]["native_runtime_sha256"] == "c" * 64
-    assert seen["response_schema"] == native_codex.adapters.response_schema(_packet())
+    assert seen["response_schema"] == native_codex.adapters.response_schema(_packet(), answer_first=True)
     assert result["identity"]["response_schema_sha256"] == native_codex.adapters.digest(seen["response_schema"])
     assert dict(events)["cli_invocation"]["response_schema_sha256"] == result["identity"]["response_schema_sha256"]
     assert result["metrics"]["total_tokens"] is None
@@ -557,7 +558,7 @@ def test_parser_rejects_item_error_after_turn_started() -> None:
         {"type": "thread.started", "thread_id": "fresh"},
         {"type": "turn.started"},
         {"type": "item.completed", "item": {"type": "error", "message": "mid-turn failure"}},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"responses":{"opaque-1":"A"}}'}},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}},
         {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}},
     ]
     with pytest.raises(native_codex.CodexAdapterError, match="item error during a turn"):
@@ -609,6 +610,20 @@ def test_invalid_answer_after_verified_events_preserves_identity_metrics_and_evi
     for replacement in invalid_metrics.values():
         invalid = {**result, "metrics": {**result["metrics"], **replacement}}
         assert not is_candidate_response_failure(invalid, expected_response_ids=["opaque-1"])
+
+
+@pytest.mark.parametrize("final_file", [False, True])
+def test_codex_requires_a_single_complete_answer_message(final_file):
+    answer = '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'
+    messages = [answer, answer] if final_file else [answer[:20], answer[20:]]
+    events = [
+        {"type": "thread.started", "thread_id": "fixture-session"}, {"type": "turn.started"},
+        *[{"type": "item.completed", "item": {"type": "agent_message", "text": text}} for text in messages],
+        {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 2}},
+    ]
+    with pytest.raises(native_codex.CodexAdapterError, match="single complete answer"):
+        native_codex._parse_events("\n".join(map(json.dumps, events)), _packet(),
+                                   final_message=answer if final_file else None)
 
 
 def test_private_provisioning_rejects_ambient_codex_home_content(tmp_path: Path) -> None:

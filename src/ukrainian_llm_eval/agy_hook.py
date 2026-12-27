@@ -3,10 +3,27 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _finite_number(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("nonfinite number")
+    return number
 
 
 def decide(call: Any, controls: dict[str, Any], count: int) -> tuple[bool, bool]:
@@ -27,7 +44,13 @@ def main() -> int:
     try:
         path = Path(sys.argv[1])
         controls = json.loads(path.read_text())
-        payload = json.loads(sys.stdin.read(2_000_001))
+        raw = sys.stdin.buffer.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("input exceeds limit")
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                             parse_float=_finite_number, parse_constant=_finite_number)
+        # Reject unpaired Unicode escapes before updating the counter or journal.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         call = payload.get("toolCall")
         with path.with_suffix(".state").open("a+", encoding="utf-8") as state:
             fcntl.flock(state, fcntl.LOCK_EX)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from .adapters import AdapterError, _condition_policy, build_prompt
+from .adapters import AdapterError, _condition_policy, discover_reference_catalog, submission_prompt
 from .admission import admission_composite_sha256, build_admission_request, verify_admission_evidence
 from .core import ExamError, digest, read_json
 from .evidence import EvidenceStore
@@ -117,6 +117,10 @@ def check_research(packets, segment_plans, manifest, plan, configs, root: Path, 
         segmentation = segment_plans[cell["suite_id"]]
         segments = {item["segment_id"]: item for item in segmentation["segments"]}
         bindings, largest = [], None
+        try:
+            catalog = discover_reference_catalog(config, cell["condition"], route_sources)
+        except AdapterError as exc:
+            raise ExamError("candidate prompt cannot be measured") from exc
         for scheduled in cell["segments"]:
             segment_id = scheduled["segment_id"]
             segment = derive_segment_packet(packets[cell["suite_id"]], segments[segment_id]["item_ids"],
@@ -125,7 +129,7 @@ def check_research(packets, segment_plans, manifest, plan, configs, root: Path, 
                        "candidate_attempt_id": scheduled["attempt_id"], "cell_id": cell["cell_id"],
                        "segment_id": segment_id, "segment_packet_sha256": segment["packet_sha256"],
                        "config_sha256": digest(config), "condition": cell["condition"]}
-            size = len(build_prompt(segment, cell["condition"], max_tool_calls=config["max_tool_calls"]).encode())
+            size = len(submission_prompt(segment, config, cell["condition"], catalog).encode())
             bindings.append(binding)
             if largest is None or size > largest[0]:
                 largest = (size, binding, scheduled["reserved_micro_usd"])

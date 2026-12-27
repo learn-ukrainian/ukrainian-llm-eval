@@ -65,7 +65,7 @@ def _stream_events() -> list[dict[str, Any]]:
             "type": "assistant",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
             },
             "session_id": "fixture-session",
         },
@@ -73,7 +73,7 @@ def _stream_events() -> list[dict[str, Any]]:
             "type": "result",
             "subtype": "success",
             "is_error": False,
-            "result": '{"responses":{"opaque-1":"A"}}',
+            "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
             "session_id": "fixture-session",
             "usage": {"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 0, "cacheWriteTokens": 0},
         },
@@ -218,7 +218,9 @@ def test_invalid_answer_preserves_candidate_failure(tmp_path: Path, monkeypatch:
     assert is_candidate_response_failure(trial, expected_response_ids=["opaque-1"])
 
 
-def test_sources_mirrors_proxy_and_counts_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("prefix", ["plain", "tagged", "tagged-with-space"])
+def test_sources_mirrors_proxy_and_counts_tools(prefix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pre-tool text tagged with model_call_id must not cause a false result mismatch."""
     events = [
         {
             "type": "system",
@@ -250,7 +252,7 @@ def test_sources_mirrors_proxy_and_counts_tools(tmp_path: Path, monkeypatch: pyt
             "type": "assistant",
             "message": {
                 "role": "assistant",
-                "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
             },
             "session_id": "sources-session",
         },
@@ -258,11 +260,16 @@ def test_sources_mirrors_proxy_and_counts_tools(tmp_path: Path, monkeypatch: pyt
             "type": "result",
             "subtype": "success",
             "is_error": False,
-            "result": 'Checking Sources{"responses":{"opaque-1":"A"}}',
+            "result": 'Checking Sources{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
             "session_id": "sources-session",
             "usage": {"inputTokens": 11, "outputTokens": 4},
         },
     ]
+    if prefix != "plain":
+        events[1]["model_call_id"] = "turn-1"
+    if prefix == "tagged-with-space":
+        events.insert(2, dict(events[1], message={"role": "assistant", "content": " \n"}))
+        events[-1]["result"] = events[-1]["result"].replace("Checking Sources", "Checking Sources \n")
     binary = _fixture_cli(tmp_path, stream=events)
     monkeypatch.setattr(native_cursor, "_assert_no_global_mcp", lambda: None)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -323,7 +330,7 @@ def test_parser_counts_paired_tool_events_once() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "s1",
             },
@@ -331,7 +338,7 @@ def test_parser_counts_paired_tool_events_once() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": 'narration{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -339,6 +346,23 @@ def test_parser_counts_paired_tool_events_once() -> None:
     parsed = native_cursor._parse_stream_envelope(stdout, _packet(), {"verify_word"}, 1)
     assert parsed.tool_calls == 1
     assert parsed.responses == {"opaque-1": "A"}
+
+
+@pytest.mark.parametrize("shape", ["two-answers", "hidden-tagged-answer", "unmatched-prefix", "late-assistant"])
+def test_cursor_rejects_unmatched_or_repeated_answer_evidence(shape):
+    events = _stream_events()
+    answer = events[1]["message"]["content"][0]["text"]
+    if shape == "two-answers":
+        events.insert(1, events[1].copy())
+        events[-1]["result"] = answer + answer
+    elif shape == "hidden-tagged-answer":
+        events.insert(1, dict(events[1], model_call_id="turn-1"))
+    elif shape == "unmatched-prefix":
+        events[-1]["result"] = "Unrecorded commentary. " + answer
+    else:
+        events.append(events[1].copy())
+    with pytest.raises(native_cursor.CursorAdapterError, match="multiple answer|evidence disagree|terminal"):
+        native_cursor._parse_stream_envelope("\n".join(map(json.dumps, events)), _packet(), set(), 1)
 
 
 def test_parser_rejects_foreign_session_assistant() -> None:
@@ -356,7 +380,7 @@ def test_parser_rejects_foreign_session_assistant() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "other",
             },
@@ -388,7 +412,7 @@ def test_parser_rejects_incomplete_result() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "s1",
             },
@@ -420,7 +444,7 @@ def test_parser_rejects_orphan_tool_completion() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "s1",
             },
@@ -512,7 +536,7 @@ def test_parser_rejects_unlisted_tool() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -622,7 +646,7 @@ def test_parser_allows_get_mcp_tools_meta_without_counting() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "s1",
             },
@@ -630,7 +654,7 @@ def test_parser_allows_get_mcp_tools_meta_without_counting() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
                 "usage": {"inputTokens": 10, "outputTokens": 5},
             },
@@ -668,7 +692,7 @@ def test_parser_rejects_non_mcp_toolname_spoof() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -710,7 +734,7 @@ def test_parser_rejects_foreign_mcp_server() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -766,7 +790,7 @@ def test_parser_accepts_mcp_args_name_without_toolname() -> None:
                 "type": "assistant",
                 "message": {
                     "role": "assistant",
-                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":"A"}}'}],
+                    "content": [{"type": "text", "text": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}'}],
                 },
                 "session_id": "s1",
             },
@@ -774,7 +798,7 @@ def test_parser_accepts_mcp_args_name_without_toolname() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
                 "usage": {"inputTokens": 1, "outputTokens": 1},
             },
@@ -817,7 +841,7 @@ def test_parser_rejects_conflicting_mcp_name_and_toolname() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -856,7 +880,7 @@ def test_parser_rejects_mcp_named_getMcpTools_without_meta_family() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -895,7 +919,7 @@ def test_parser_rejects_payload_level_foreign_server() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -929,7 +953,7 @@ def test_parser_rejects_ambiguous_tool_families() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -975,7 +999,7 @@ def test_parser_rejects_start_complete_family_drift() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -1014,7 +1038,7 @@ def test_parser_rejects_foreign_path_prefix() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
@@ -1045,7 +1069,7 @@ def test_parser_rejects_get_mcp_tools_in_closed_book() -> None:
                 "type": "result",
                 "subtype": "success",
                 "is_error": False,
-                "result": '{"responses":{"opaque-1":"A"}}',
+                "result": '{"responses":{"opaque-1":{"answer":"A","explanation":"Fixture evidence."}}}',
                 "session_id": "s1",
             },
         ]
